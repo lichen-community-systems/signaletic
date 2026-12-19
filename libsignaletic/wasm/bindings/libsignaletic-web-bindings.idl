@@ -2,7 +2,9 @@ enum sig_Result {
     "SIG_RESULT_NONE",
     "SIG_RESULT_SUCCESS",
     "SIG_ERROR_INDEX_OUT_OF_BOUNDS",
-    "SIG_ERROR_EXCEEDS_CAPACITY"
+    "SIG_ERROR_EXCEEDS_CAPACITY",
+    "SIG_ERROR_INVALID_ARGUMENT",
+    "SIG_ERROR_OUT_OF_MEMORY"
 };
 
 interface sig_Status {
@@ -166,6 +168,31 @@ interface sig_AdditiveWavetableBank {
 interface sig_DelayLine {
     attribute sig_Buffer buffer;
     attribute unsigned long writeIdx;
+};
+
+enum sig_filter_HalfbandType {
+    "SIG_FILTER_HALFBAND_FIR",
+    "SIG_FILTER_HALFBAND_IIR"
+};
+
+// sig_filter_HalfbandStage and sig_OversamplingDesign are opaque because
+// they contain const pointers to coefficient tables.
+interface sig_filter_HalfbandStage {
+};
+
+interface sig_OversamplingDesign {
+};
+
+// sig_Upsampler and sig_Downsampler are opaque because they contain a
+// const pointer to a design and fixed C arrays, which the WebIDL binder
+// cannot marshal.
+interface sig_Upsampler {
+};
+
+interface sig_Downsampler {
+};
+
+interface sig_Oversampler {
 };
 
 interface sig_dsp_Signal {
@@ -466,6 +493,21 @@ interface sig_dsp_SoftClip {
     [Value] attribute sig_dsp_SoftClip_Inputs inputs;
     [Value] attribute sig_dsp_SoftClip_Parameters parameters;
     [Value] attribute sig_dsp_Signal_SingleMonoOutput outputs;
+    attribute sig_Oversampler oversampler;
+};
+
+interface sig_dsp_Upsample {
+    [Value] attribute sig_dsp_Signal signal;
+    [Value] attribute sig_dsp_Signal_SingleSourceInput inputs;
+    [Value] attribute sig_dsp_Signal_SingleMonoOutput outputs;
+    attribute sig_Upsampler upsampler;
+};
+
+interface sig_dsp_Downsample {
+    [Value] attribute sig_dsp_Signal signal;
+    [Value] attribute sig_dsp_Signal_SingleSourceInput inputs;
+    [Value] attribute sig_dsp_Signal_SingleMonoOutput outputs;
+    attribute sig_Downsampler downsampler;
 };
 
 
@@ -1135,8 +1177,26 @@ interface Signals {
     void SoftClip_init(sig_dsp_SoftClip signal, sig_SignalContext context);
     sig_dsp_SoftClip SoftClip_new(sig_Allocator allocator,
         sig_SignalContext context);
+    sig_dsp_SoftClip SoftClip_newOversampled(sig_Allocator allocator,
+        sig_SignalContext context, sig_OversamplingDesign design,
+        octet factor, sig_Status status);
     void SoftClip_generate(any signal);
     void SoftClip_destroy(sig_Allocator allocator, sig_dsp_SoftClip signal);
+
+    void Upsample_init(sig_dsp_Upsample signal, sig_SignalContext context);
+    sig_dsp_Upsample Upsample_new(sig_Allocator allocator,
+        sig_SignalContext context, sig_SignalContext oversampledContext,
+        sig_OversamplingDesign design, sig_Status status);
+    void Upsample_generate(any signal);
+    void Upsample_destroy(sig_Allocator allocator, sig_dsp_Upsample signal);
+
+    void Downsample_init(sig_dsp_Downsample signal,
+        sig_SignalContext context, sig_SignalContext oversampledContext);
+    sig_dsp_Downsample Downsample_new(sig_Allocator allocator,
+        sig_SignalContext context, sig_SignalContext oversampledContext,
+        sig_OversamplingDesign design, sig_Status status);
+    void Downsample_generate(any signal);
+    void Downsample_destroy(sig_Allocator allocator, sig_dsp_Downsample signal);
 
     void Dust_init(sig_dsp_Dust signal, sig_SignalContext context);
     sig_dsp_Dust Dust_new(sig_Allocator allocator, sig_SignalContext context);
@@ -1428,6 +1488,18 @@ interface Signaletic {
     float filter_svf_peak(float input, float band, float low, float k);
     float filter_svf_allPass(float input, float band, float low, float k);
 
+    float filter_allpass(float x, float previousX, float previousY, float a);
+    void filter_halfbandFIR_interpolate(any taps, unsigned long numTaps,
+        any line, unsigned long length, any out);
+    void filter_halfbandFIR_decimate(any taps, unsigned long numTaps,
+        any evenLine, any oddLine, unsigned long length, any out);
+    void filter_halfbandIIR_interpolate(any coefficients,
+        unsigned long numCoefficients, any state, any input,
+        unsigned long length, any out);
+    void filter_halfbandIIR_decimate(any coefficients,
+        unsigned long numCoefficients, any state, any input,
+        unsigned long length, any out);
+
     void filter_SVF_init(sig_filter_SVF state);
     void filter_SVF_calculateCoefficients(sig_filter_SVF state,
         float frequency, float resonance, float sampleRate);
@@ -1531,6 +1603,10 @@ interface Signaletic {
     sig_SignalContext SignalContext_new(sig_Allocator allocator, sig_AudioSettings audioSettings);
     void SignalContext_destroy(sig_Allocator allocator,
         sig_SignalContext context);
+    sig_SignalContext SignalContext_newOversampled(sig_Allocator allocator,
+        sig_SignalContext context, octet factor, sig_Status status);
+    void SignalContext_destroyOversampled(sig_Allocator allocator,
+        sig_SignalContext context);
 
     sig_Buffer Buffer_new(sig_Allocator allocator, unsigned long length);
 
@@ -1581,6 +1657,8 @@ interface Signaletic {
         float phase);
     void AdditiveWavetableBank_destroy(sig_Allocator allocator,
         sig_AdditiveWavetableBank wavetables);
+
+    any samples_new(sig_Allocator allocator, unsigned long length);
 
     any AudioBlock_new(sig_Allocator allocator,
         sig_AudioSettings audioSettings);
@@ -1635,6 +1713,35 @@ interface Signaletic {
     float DelayLine_cubicAllpass(sig_DelayLine delayLine, float sample,
         float readPos, float g);
     void DelayLine_destroy(sig_Allocator allocator, sig_DelayLine delayLine);
+
+    [Const] sig_OversamplingDesign oversampling_fir60();
+    [Const] sig_OversamplingDesign oversampling_fir90();
+    [Const] sig_OversamplingDesign oversampling_iir60();
+    [Const] sig_OversamplingDesign oversampling_iir90();
+
+    sig_Upsampler Upsampler_new(sig_Allocator allocator,
+        sig_OversamplingDesign design, octet factor,
+        unsigned long maxBlockSize, sig_Status status);
+    void Upsampler_init(sig_Upsampler upsampler);
+    void Upsampler_generate(sig_Upsampler upsampler, any input,
+        unsigned long length, any out, sig_Status status);
+    void Upsampler_destroy(sig_Allocator allocator, sig_Upsampler upsampler);
+
+    sig_Downsampler Downsampler_new(sig_Allocator allocator,
+        sig_OversamplingDesign design, octet factor,
+        unsigned long maxBlockSize, sig_Status status);
+    void Downsampler_init(sig_Downsampler downsampler);
+    void Downsampler_generate(sig_Downsampler downsampler, any input,
+        unsigned long length, any out, sig_Status status);
+    void Downsampler_destroy(sig_Allocator allocator,
+        sig_Downsampler downsampler);
+
+    sig_Oversampler Oversampler_new(sig_Allocator allocator,
+        sig_OversamplingDesign design, octet factor,
+        unsigned long maxBlockSize, sig_Status status);
+    void Oversampler_init(sig_Oversampler oversampler);
+    void Oversampler_destroy(sig_Allocator allocator,
+        sig_Oversampler oversampler);
 
     float linearXFade(float left, float right, float mix);
     float sineWavefolder(float x, float gain, float factor);

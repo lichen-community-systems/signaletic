@@ -11,7 +11,7 @@ New code should match the style of the existing library. Where existing code doe
 - Put a single space between a type and its variable name.
 - Do not align declarations, `=` signs, or comments across lines.
 - Prefix every public function, struct, enum, and variable with `sig_`.
-- Declare structs as `struct foo {}`. Use `typedef` only when it is necessary.
+- Declare structs as `struct foo {}`. Use `typedef` only to name a function pointer type, such as `sig_dsp_generateFn`, or when it is otherwise necessary.
 - Do not encode units in identifier names. Name a variable `timeout`, not `timeoutMs`, and state the unit in its doc comment.
 
 ### Types and memory
@@ -65,6 +65,7 @@ In `_generate` functions and other functions that process a block of samples, co
 - Document every struct and struct member with a Doxygen comment that opens with an `@brief` tag. The `@brief` sentence summarises what the struct or member represents. Constraints, units, and notes follow it.
 - Start the text of a Doxygen comment on the line after `/**`, and leave a blank line after the `@brief` sentence.
 - Put a struct member's comment on the line above the member. Do not use trailing `/**<` comments.
+- Document a `struct sig_Status*` parameter as `@param status the result.`, followed by one sentence for each error that the function can report, such as `SIG_ERROR_OUT_OF_MEMORY if an allocation fails.` If an error comes from another function, name that function.
 - Describe what a struct or function does in its doc comment in the header. Do not add section-header comments. A blank line is enough to separate functions. The one exception is the banner in `libsignaletic.h` that marks where the inline function definitions begin.
 - Write all other comments with `//`. Use `/* ... */` only for a comment inside an expression, such as `(1u << 24) /* FZ */`.
 
@@ -149,10 +150,16 @@ Explain the reason for an implementation only when the reason is a constraint. D
 
 ### Sentence structure
 
-Start a sentence with the actor and its verb. The actor is the component, program, or person that acts, never a condition, measurement, or data structure. Put a condition in an "if" or "when" clause, which may come first. Use the passive voice only when the actor is unknown or unimportant. Keep sentences short. Define each term in its own sentence, and avoid long chains of qualifications.
+Ascribe an action only to the component, program, or person that performs it. A condition, measurement, value, or data structure does not act, so do not make it the subject of an action verb. Put a condition in an "if" or "when" clause instead. Do not hide an actor behind a passive verb when the reader needs to know who acts.
+
+This rule is about who acts, not about word order. A sentence does not have to start with its actor. It can open with a condition, "this", or a gerund, and a statement of fact needs no actor at all. Do not reword a clear sentence only to move its actor to the front, and do not let a rewording lose information.
+
+Keep sentences short. Define each term in its own sentence, and avoid long chains of qualifications.
 
 - Not "A frequency change recalculates the coefficients," but "When the frequency input changes, the OnePole node recalculates its filter coefficients."
 - Not "Unconnected inputs are fed silence," but "The node's init function connects each unconnected input to the signal context's silence signal."
+- Keep "Delaying a saw by half a cycle negates its odd harmonics." It states a mathematical fact, and nothing in the program acts.
+- Keep "The gate is delayed by a block." The reader needs to know the delay, not which code causes it.
 
 ### Word choice
 

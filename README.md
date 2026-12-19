@@ -31,6 +31,10 @@ The design of this project is still in flux, and will more fully emerge as I bec
 
 ## Installing Dependencies
 
+### Git Submodules
+
+1. Initialize the on-device test harness submodule: ```git submodule update --init --recursive libsignaletic/tests/vendor/on-device-testing```
+
 ### macOS
 
 #### libsignaletic
@@ -70,9 +74,13 @@ At the root of the Signaletic repository:
 2. Run the cross-compilation script in Docker: ```docker run -v `pwd`:/signaletic --rm signaletic /signaletic/cross-build-wasm.sh```
 
 #### Running the Unit Tests
+
 1. Native: ```meson test -C build/native -v```
 2. Node.js wasm: ```node libsignaletic/build/wasm/run_tests.js```
 3. Browser wasm: Open ```libsignaletic/tests/test-libsignaletic.html``` using VS Code's Live Server plugin or other web server.
+4. On-device tests:
+    * Daisy: ```sh libsignaletic/tests/on-device/daisy/build.sh && libsignaletic/tests/vendor/on-device-testing/daisy/run-tests.sh --usb libsignaletic/build/on-device/daisy/oversampling-tests-daisy.elf```
+    * Pico 2: ```sh libsignaletic/tests/on-device/pico/build.sh && libsignaletic/tests/vendor/on-device-testing/pico/run-tests.sh --usb --timeout 600 libsignaletic/build/on-device/pico/oversampling-tests-pico.elf```
 
 
 #### Running the Examples
