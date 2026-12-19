@@ -530,6 +530,127 @@ inline float sig_filter_svf_peak(float input, float band, float low, float k);
  */
 inline float sig_filter_svf_allPass(float input, float band, float low, float k);
 
+/**
+ * @brief A first-order allpass section implementing
+ * y[n] = a * (x[n] - y[n-1]) + x[n-1].
+ *
+ * The transfer function is (a + z^-1) / (1 + a * z^-1).
+ *
+ * @param x the current input sample
+ * @param previousX the previous input sample
+ * @param previousY the previous output sample
+ * @param a the section's coefficient, between -1 and 1
+ * @return float the filtered sample
+ */
+inline float sig_filter_allpass(float x, float previousX, float previousY,
+    float a);
+
+/**
+ * @brief Doubles the sample rate using a half-band FIR filter.
+ *
+ * The table contains M values. The centre tap is 0.5.
+ * Value k is twice the filter's tap at an offset of 2k + 1 from its
+ * centre tap.
+ *
+ * y[2n] = the sum over k of taps[k] * (x[n - M - k] + x[n - M + 1 + k])
+ * y[2n + 1] = x[n - M + 1]
+ *
+ * The line contains 2M - 1 history samples, followed by the block's input
+ * samples. The history consists of the input samples prior to the block,
+ * oldest first. It must be zero before the first block.
+ *
+ * @param taps the filter's table
+ * @param numTaps the number of values in the table (M)
+ * @param line the history, followed by length input samples
+ * @param length the number of input samples in the block
+ * @param out an array that receives 2 * length output samples
+ */
+void sig_filter_halfbandFIR_interpolate(const float* SIG_RESTRICT taps,
+    size_t numTaps, float_array_ptr SIG_RESTRICT line, size_t length,
+    float_array_ptr SIG_RESTRICT out);
+
+/**
+ * @brief Halves the sample rate of a block using a half-band FIR filter.
+ *
+ * The table uses the form described for
+ * sig_filter_halfbandFIR_interpolate, with M values.
+ * The input should be separated into samples with even indices
+ * and odd indices by the caller.
+ *
+ * w[n] = 0.5 * (o[n - M] + the sum over k of
+ *     taps[k] * (e[n - M - k] + e[n - M + 1 + k]))
+ *
+ * Each line contains history samples, followed by the block's input
+ * samples. The history arrays consist of the input samples prior to
+ * the block, oldest first. They must be zero before the first block.
+ * The even line has 2M - 1 history samples, and the odd line has M.
+ *
+ * @param taps the filter's table
+ * @param numTaps the number of values in the table (M)
+ * @param evenLine the even history followed by the even input samples
+ * @param oddLine the odd history, followed by the odd input samples
+ * @param length the number of output samples in the block
+ * @param out an array that receives length output samples
+ */
+void sig_filter_halfbandFIR_decimate(const float* SIG_RESTRICT taps,
+    size_t numTaps, float_array_ptr SIG_RESTRICT evenLine,
+    float_array_ptr SIG_RESTRICT oddLine, size_t length,
+    float_array_ptr SIG_RESTRICT out);
+
+/**
+ * @brief Doubles the sample rate of a block using a half-band IIR filter
+ * consisting of two parallel allpass cascades.
+ *
+ * The table contains the coefficients for the filter's first-order allpass
+ * sections in ascending order. A0 is the cascade of the sections with
+ * even-indexed coefficients, A1 is the cascade of the sections with
+ * odd-indexed coefficients. A section computes sig_filter_allpass.
+ *
+ * y[2n] = A0(x)[n]
+ * y[2n + 1] = A1(x)[n]
+ *
+ * The state array contains numCoefficients + 2 values.
+ * It should be zeroed before the first block. The same array should
+ * be used for all subsequent blocks.
+ *
+ * @param coefficients the filter's table
+ * @param numCoefficients the number of values in the table
+ * @param state the filter's state
+ * @param in a block of input samples
+ * @param length the number of input samples in the block
+ * @param out an array that will contain 2 * length output samples
+ */
+void sig_filter_halfbandIIR_interpolate(
+    const float* SIG_RESTRICT coefficients, size_t numCoefficients,
+    float_array_ptr SIG_RESTRICT state, float_array_ptr SIG_RESTRICT in,
+    size_t length, float_array_ptr SIG_RESTRICT out);
+
+/**
+ * @brief Halves the sample rate of a block with a half-band IIR filter
+ * consisting of two parallel allpass cascades.
+ *
+ * The table and the cascades A0 and A1 use the form described for
+ * sig_filter_halfbandIIR_interpolate. e[n] is the input sample at
+ * index 2n and o[n] is the input sample at index 2n + 1.
+ *
+ * w[n] = 0.5 * (A0(e)[n] + A1(o)[n - 1])
+ *
+ * The state array contains numCoefficients + 3 values.
+ * It should be zeroed before the first block. The same array should
+ * be used for all subsequent blocks.
+ *
+ * @param coefficients the filter's table
+ * @param numCoefficients the number of values in the table
+ * @param state the filter's memory between blocks
+ * @param in a block of input samples at the higher rate
+ * @param length the number of output samples in the block at the lower rate
+ * @param out an array that receives length output samples
+ */
+void sig_filter_halfbandIIR_decimate(
+    const float* SIG_RESTRICT coefficients, size_t numCoefficients,
+    float_array_ptr SIG_RESTRICT state, float_array_ptr SIG_RESTRICT in,
+    size_t length, float_array_ptr SIG_RESTRICT out);
+
 
 // TODO: Documentation!
 struct sig_filter_Smooth {
@@ -780,6 +901,81 @@ inline void sig_filter_Ladder_calcStages(struct sig_filter_Ladder* self, float u
 inline void sig_filter_Ladder_generate(struct sig_filter_Ladder* self, float value,
     float resonance, float passbandGain,
     struct sig_filter_Ladder_Taps* taps);
+
+/**
+ * @brief The type of half-band filter used by an oversampling stage.
+ */
+enum sig_filter_HalfbandType {
+    /**
+     * @brief A linear phase symmetric FIR filter.
+     */
+    SIG_FILTER_HALFBAND_FIR,
+
+    /**
+     * @brief Two parallel cascades of first-order allpass sections.
+     */
+    SIG_FILTER_HALFBAND_IIR
+};
+
+/**
+ * The maximum number of stages in an oversampling design.
+ * Each stage doubles or halves the sample rate. Four stages give a factor of 16.
+ */
+#define sig_OVERSAMPLING_MAX_STAGES 4
+
+/**
+ * @brief A half-band filter stage for an oversampling design.
+ */
+struct sig_filter_HalfbandStage {
+    /**
+     * @brief The filter's table.
+     */
+    const float* coefficients;
+
+    /**
+     * @brief The number of values in the table.
+     */
+    size_t numCoefficients;
+};
+
+/**
+ * @brief The filters used for oversampling and decimation.
+ */
+struct sig_OversamplingDesign {
+    /**
+     * @brief The type of half-band filter used by each stage.
+     */
+    enum sig_filter_HalfbandType type;
+
+    /**
+     * @brief The stages in order of rising sample rate.
+     */
+    struct sig_filter_HalfbandStage stages[sig_OVERSAMPLING_MAX_STAGES];
+};
+
+/**
+ * Linear-phase FIR oversampling filters where the stages reject
+ * images and aliases by >= 60 dB.
+ */
+extern const struct sig_OversamplingDesign sig_oversampling_fir60;
+
+/**
+ * Linear-phase FIR oversampling filters design where the stages reject
+ * images and aliases by >= 90 dB.
+ */
+extern const struct sig_OversamplingDesign sig_oversampling_fir90;
+
+/**
+ * Elliptic IIR oversampling filter design where the stages reject images
+ * and aliases by >= 60 dB.
+ */
+extern const struct sig_OversamplingDesign sig_oversampling_iir60;
+
+/**
+ * Elliptic IIR oversampling filter design where the stages reject images
+ * and aliases by >= 90 dB.
+ */
+extern const struct sig_OversamplingDesign sig_oversampling_iir90;
 
 /**
  * Type definition for a waveform generator function.
@@ -1338,6 +1534,15 @@ extern struct sig_AllocatorImpl sig_TLSFAllocatorImpl;
 
 
 /**
+ * Allocates a new raw sample array.
+ *
+ * @param allocator the allocator to use
+ * @param length the size of the array in samples
+ */
+float_array_ptr sig_samples_new(struct sig_Allocator* allocator,
+    size_t length);
+
+/**
  * @brief An xoshiro128+-based pseudo-random number generator.
  *
  * xoshiro128+ 1.0 by David Blackman and
@@ -1410,15 +1615,52 @@ float sig_Random_generate(struct sig_Random* self);
 void sig_Random_destroy(struct sig_Allocator* allocator,
     struct sig_Random* self);
 
-
+/**
+ * @brief The results that a function can report in a sig_Status.
+ */
 enum sig_Result {
+    /**
+     * @brief No result has been reported.
+     */
     SIG_RESULT_NONE,
+
+    /**
+     * @brief The function succeeded.
+     */
     SIG_RESULT_SUCCESS,
+
+    /**
+     * @brief An index is outside a list's bounds.
+     */
     SIG_ERROR_INDEX_OUT_OF_BOUNDS,
-    SIG_ERROR_EXCEEDS_CAPACITY
+
+    /**
+     * @brief There is not enough room for the values.
+     */
+    SIG_ERROR_EXCEEDS_CAPACITY,
+
+    /**
+     * @brief An argument is not valid.
+     */
+    SIG_ERROR_INVALID_ARGUMENT,
+
+    /**
+     * @brief An allocation failed.
+     */
+    SIG_ERROR_OUT_OF_MEMORY
 };
 
+/**
+ * @brief The result of a function that can fail.
+ *
+ * A function that takes a status sets its result to SIG_RESULT_SUCCESS, or to
+ * one of the errors listed in the function's documentation.
+ * sig_Status_init sets the result to SIG_RESULT_NONE.
+ */
 struct sig_Status {
+    /**
+     * @brief The result that the function reported.
+     */
     enum sig_Result result;
 };
 
@@ -1466,7 +1708,8 @@ void sig_List_init(struct sig_List* self, void** items, size_t capacity);
  * @param self the List instance to insert into
  * @param index the position at which to insert the item
  * @param item the item to add
- * @param status a pointer to the result of the operation
+ * @param status the result. SIG_ERROR_INDEX_OUT_OF_BOUNDS if index is greater
+ * than the list's length. SIG_ERROR_EXCEEDS_CAPACITY if the list is full.
  */
 void sig_List_insert(struct sig_List* self, size_t index, void* item,
     struct sig_Status* status);
@@ -1476,7 +1719,7 @@ void sig_List_insert(struct sig_List* self, size_t index, void* item,
  *
  * @param self the list to append into
  * @param item the item to append
- * @param status a pointer to the result of the operation
+ * @param status the result. SIG_ERROR_EXCEEDS_CAPACITY if the list is full.
  */
 void sig_List_append(struct sig_List* self, void* item,
     struct sig_Status* status);
@@ -1486,7 +1729,8 @@ void sig_List_append(struct sig_List* self, void* item,
  *
  * @param self the list from which to pop the last item
  * @return void* the item that was removed from the list
- * @param status a pointer to the result of the operation
+ * @param status the result. SIG_ERROR_INDEX_OUT_OF_BOUNDS if the list is
+ * empty.
  */
 void* sig_List_pop(struct sig_List* self, struct sig_Status* status);
 
@@ -1495,7 +1739,8 @@ void* sig_List_pop(struct sig_List* self, struct sig_Status* status);
  *
  * @param self the list from which to remove an item
  * @param index the index at which to remove the item
- * @param status a pointer to the result of the operation
+ * @param status the result. SIG_ERROR_INDEX_OUT_OF_BOUNDS if index is not
+ * less than the list's length.
  * @return void* the item that was removed
  */
 void* sig_List_remove(struct sig_List* self, size_t index,
@@ -1546,8 +1791,43 @@ struct sig_SignalContext* sig_SignalContext_new(
     struct sig_Allocator* allocator,
     struct sig_AudioSettings* audioSettings);
 
+/**
+ * Frees a signal context.
+ *
+ * Does not free the context's audio settings.
+ *
+ * @param allocator the allocator used to create the context
+ * @param self the context to destroy
+ */
 void sig_SignalContext_destroy(
     struct sig_Allocator* allocator, struct sig_SignalContext* self);
+
+/**
+ * Allocates a signal context for an oversampled region.
+ *
+ * Sample rate and block size are scaled from the base context by the
+ * oversampling factor.
+ *
+ * @param allocator the allocator to use
+ * @param context the base rate signal context
+ * @param factor the oversampling factor (2, 4, 8, or 16)
+ * @param status the result. SIG_ERROR_INVALID_ARGUMENT if the factor is not
+ * supported. SIG_ERROR_OUT_OF_MEMORY if the audio settings cannot be
+ * allocated.
+ * @return the oversampled context or NULL if it could not be created
+ */
+struct sig_SignalContext* sig_SignalContext_newOversampled(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context,
+    uint8_t factor, struct sig_Status* status);
+
+/**
+ * Frees an oversampled signal context and its audio settings.
+ *
+ * @param allocator the allocator that created the context
+ * @param self the oversampled context to destroy
+ */
+void sig_SignalContext_destroyOversampled(struct sig_Allocator* allocator,
+    struct sig_SignalContext* self);
 
 
 /**
@@ -1915,8 +2195,6 @@ struct sig_DelayLine* sig_DelayLine_newWithTransferredBuffer(
 
 void sig_DelayLine_init(struct sig_DelayLine* self);
 
-typedef void (*sig_DelayLine_readFn)(void* signal);
-
 /**
  * @brief Reads from the delay line without interpolation.
  * This function does not support fractional delay times.
@@ -2065,6 +2343,272 @@ inline float sig_DelayLine_cubicAllpass(struct sig_DelayLine* self, float sample
 
 void sig_DelayLine_destroy(struct sig_Allocator* allocator,
     struct sig_DelayLine* self);
+
+/**
+ * @brief A cascade of half-band interpolators that increase the sampling rate
+ * by a factor of 2, 4, 8, or 16.
+ */
+struct sig_Upsampler {
+    /**
+     * @brief The filter design used by the cascade.
+     */
+    const struct sig_OversamplingDesign* design;
+
+    /**
+     * @brief The ratio of the output sample rate to the input sample rate.
+     */
+    uint8_t factor;
+
+    /**
+     * @brief The maximum number of input samples in a block.
+     */
+    size_t maxBlockSize;
+
+    /**
+     * @brief The delay of the cascade at DC, in samples at the input rate.
+     */
+    float latency;
+
+    /**
+     * @brief The filter memory for each stage.
+     */
+    float_array_ptr state[sig_OVERSAMPLING_MAX_STAGES];
+
+    /**
+     * @brief The output block for each stage except the last one.
+     */
+    float_array_ptr blocks[sig_OVERSAMPLING_MAX_STAGES];
+
+    /**
+     * @brief The offset of each FIR stage's history in its filter memory.
+     */
+    size_t historyStart[sig_OVERSAMPLING_MAX_STAGES];
+
+    /**
+     * @brief The delay applied by a FIR cascade to the input of its last
+     * stage.
+     *
+     * The delay ensures that the latency of a round trip through the upsampler
+     * and downsampler is a whole number of samples.
+     *
+     * The unit is samples at the last stage's input rate.
+     */
+    size_t lastStageDelay;
+
+    /**
+     * @brief The number of input samples that have been processed by the
+     * IIR cascade since the filter memory was last checked for denormal
+     * values.
+     */
+    size_t samplesSinceDenormalCheck;
+};
+
+/**
+ * Allocates and initialises an upsampler.
+ *
+ * @param allocator the allocator to use
+ * @param design the filters to use
+ * @param factor the oversampling factor (2, 4, 8, or 16)
+ * @param maxBlockSize the maximum number of input samples in a block
+ * @param status the result. SIG_ERROR_INVALID_ARGUMENT if the design is NULL,
+ * the factor is not supported, or the maximum block size is 0.
+ * SIG_ERROR_OUT_OF_MEMORY if an allocation fails.
+ * @return the upsampler instance or NULL if it could not be created
+ */
+struct sig_Upsampler* sig_Upsampler_new(struct sig_Allocator* allocator,
+    const struct sig_OversamplingDesign* design, uint8_t factor,
+    size_t maxBlockSize, struct sig_Status* status);
+
+/**
+ * Initializes an upsampler instance.
+ *
+ * @param self the upsampler to initialize
+ */
+void sig_Upsampler_init(struct sig_Upsampler* self);
+
+/**
+ * Increases the sample rate of a block.
+ *
+ * @param self the upsampler
+ * @param in the input samples
+ * @param length the number of input samples
+ * @param out the output samples (with sufficient room for the additional samples)
+ * @param status the result. SIG_ERROR_EXCEEDS_CAPACITY if the length is
+ * greater than the maximum block size, in which case out is not written to.
+ */
+void sig_Upsampler_generate(struct sig_Upsampler* self,
+    float_array_ptr SIG_RESTRICT in, size_t length,
+    float_array_ptr SIG_RESTRICT out, struct sig_Status* status);
+
+/**
+ * Frees an upsampler and its buffers.
+ *
+ * @param allocator the allocator used to create the upsampler
+ * @param self the upsampler to destroy
+ */
+void sig_Upsampler_destroy(struct sig_Allocator* allocator,
+    struct sig_Upsampler* self);
+
+/**
+ * @brief A cascade of half-band decimators that reduces the sample rate of a
+ * block by a factor of 2, 4, 8, or 16.
+ */
+struct sig_Downsampler {
+    /**
+     * @brief The filter design used by the cascade.
+     */
+    const struct sig_OversamplingDesign* design;
+
+    /**
+     * @brief The ratio of the input sample rate to the output sample rate.
+     */
+    uint8_t factor;
+
+    /**
+     * @brief The maximum number of output samples in a block.
+     */
+    size_t maxBlockSize;
+
+    /**
+     * @brief The delay of the cascade at DC, in samples at the output rate.
+     */
+    float latency;
+
+    /**
+     * @brief The filter memory of for each stage.
+     */
+    float_array_ptr state[sig_OVERSAMPLING_MAX_STAGES];
+
+    /**
+     * @brief The output block of each stage except the last.
+     */
+    float_array_ptr blocks[sig_OVERSAMPLING_MAX_STAGES];
+
+    /**
+     * @brief The offset of each FIR stage's history in its even sample line.
+     */
+    size_t evenHistoryStart[sig_OVERSAMPLING_MAX_STAGES];
+
+    /**
+     * @brief The offset of each FIR stage's history in its odd sample line.
+     */
+    size_t oddHistoryStart[sig_OVERSAMPLING_MAX_STAGES];
+
+    /**
+     * @brief The number of input samples that have been processed by the
+     * IIR cascade since the filter memory was checked for denormal values.
+     */
+    size_t samplesSinceDenormalCheck;
+};
+
+/**
+ * Allocates and initialises a downsampler.
+ *
+ * @param allocator the allocator to use
+ * @param design the filters to use
+ * @param factor the oversampling factor (2, 4, 8, or 16)
+ * @param maxBlockSize the maximum number of output samples in a block
+ * @param status the result. SIG_ERROR_INVALID_ARGUMENT if the design is NULL,
+ * the factor is not supported, or the maximum block size is 0.
+ * SIG_ERROR_OUT_OF_MEMORY if an allocation fails.
+ * @return the downsampler, or NULL if it could not be created
+ */
+struct sig_Downsampler* sig_Downsampler_new(struct sig_Allocator* allocator,
+    const struct sig_OversamplingDesign* design, uint8_t factor,
+    size_t maxBlockSize, struct sig_Status* status);
+
+/**
+ * Initializes a downsampler.
+ *
+ * @param self the downsampler to initialize
+ */
+void sig_Downsampler_init(struct sig_Downsampler* self);
+
+/**
+ * Reduces the sample rate of a block.
+ *
+ * @param self the downsampler
+ * @param in the input samples (at the higher rate)
+ * @param length the number of output samples (at the lower rate)
+ * @param out the output samples
+ * @param status the result. SIG_ERROR_EXCEEDS_CAPACITY if the length is
+ * greater than the maximum block size, in which case out is not written to.
+ */
+void sig_Downsampler_generate(struct sig_Downsampler* self,
+    float_array_ptr SIG_RESTRICT in, size_t length,
+    float_array_ptr SIG_RESTRICT out, struct sig_Status* status);
+
+/**
+ * Frees a downsampler and its buffers.
+ *
+ * @param allocator the allocator used to create the downsampler
+ * @param self the downsampler to destroy
+ */
+void sig_Downsampler_destroy(struct sig_Allocator* allocator,
+    struct sig_Downsampler* self);
+
+/**
+ * @brief An oversampler that combines an upsampler, a downsampler, and a shared
+ * block sized for the higher sample rate.
+ */
+struct sig_Oversampler {
+    /**
+     * @brief The upsampler.
+     */
+    struct sig_Upsampler* upsampler;
+
+    /**
+     * @brief The downsampler.
+     */
+    struct sig_Downsampler* downsampler;
+
+    /**
+     * @brief A shared sample block used for upsampling, processing, and downsampling.
+     *
+     * This block is sized at the maximum block size x the resampling factor.
+     */
+    float_array_ptr block;
+
+    /**
+     * @brief The delay at DC of a round trip through both cascades.
+     *
+     * The unit is samples at the lower rate.
+     */
+    float latency;
+};
+
+/**
+ * Allocates and initialises an oversampler.
+ *
+ * @param allocator the allocator to use
+ * @param design the filters to use
+ * @param factor the oversampling factor (2, 4, 8, or 16)
+ * @param maxBlockSize the maximum number of samples at the lower rate in a
+ * block
+ * @param status the result. SIG_ERROR_INVALID_ARGUMENT if the design is NULL,
+ * the factor is not supported, or the maximum block size is 0.
+ * SIG_ERROR_OUT_OF_MEMORY if an allocation fails.
+ * @return the oversampler, or NULL if it could not be created
+ */
+struct sig_Oversampler* sig_Oversampler_new(struct sig_Allocator* allocator,
+    const struct sig_OversamplingDesign* design, uint8_t factor,
+    size_t maxBlockSize, struct sig_Status* status);
+
+/**
+ * Initializes an oversample instance.
+ *
+ * @param self the oversampler to initialize
+ */
+void sig_Oversampler_init(struct sig_Oversampler* self);
+
+/**
+ * Frees an oversampler, its cascades, and its block.
+ *
+ * @param allocator the allocator that was used to create the oversampler
+ * @param self the oversampler to destroy
+ */
+void sig_Oversampler_destroy(struct sig_Allocator* allocator,
+    struct sig_Oversampler* self);
 
 inline float sig_linearXFade(float left, float right, float mix);
 
@@ -2868,15 +3412,210 @@ struct sig_dsp_SoftClip {
     struct sig_dsp_SoftClip_Inputs inputs;
     struct sig_dsp_SoftClip_Parameters parameters;
     struct sig_dsp_Signal_SingleMonoOutput outputs;
+
+    /**
+     * @brief An optional oversampler.
+     */
+    struct sig_Oversampler* oversampler;
 };
 
 void sig_dsp_SoftClip_init(struct sig_dsp_SoftClip* self,
     struct sig_SignalContext* context);
 struct sig_dsp_SoftClip* sig_dsp_SoftClip_new(
     struct sig_Allocator* allocator, struct sig_SignalContext* context);
+
+/**
+ * Allocates and initialises an oversampled SoftClip.
+ *
+ * Oversampling will reduce aliasing, but also introduces additional
+ * latency between the input and output.
+ *
+ * @param allocator the allocator to use
+ * @param context the signal context in which the node
+ * @param design the oversampling filters to use
+ * @param factor the oversampling factor (2, 4, 8, or 16)
+ * @param status the result. SIG_ERROR_INVALID_ARGUMENT if the design is NULL
+ * or the factor is not supported. SIG_ERROR_OUT_OF_MEMORY if an allocation
+ * fails.
+ * @return the node or NULL if it could not be created
+ */
+struct sig_dsp_SoftClip* sig_dsp_SoftClip_newOversampled(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context,
+    const struct sig_OversamplingDesign* design, uint8_t factor,
+    struct sig_Status* status);
 void sig_dsp_SoftClip_generate(void* signal);
 void sig_dsp_SoftClip_destroy(struct sig_Allocator* allocator,
     struct sig_dsp_SoftClip* self);
+
+
+/**
+ * @brief Raises a signal from a base rate signal context into an
+ * oversampled region.
+ *
+ * The input is read at the base context block size and written to the output
+ * at the oversampled block size.
+ *
+ * Inputs:
+ *  - source: the base rate signal to upsample
+ */
+struct sig_dsp_Upsample {
+    /**
+     * @brief The node's signal.
+     */
+    struct sig_dsp_Signal signal;
+
+    /**
+     * @brief The input block at the base rate.
+     */
+    struct sig_dsp_Signal_SingleSourceInput inputs;
+
+    /**
+     * @brief The output block at the oversampled rate.
+     */
+    struct sig_dsp_Signal_SingleMonoOutput outputs;
+
+    /**
+     * @brief The upsampling filter cascade.
+     */
+    struct sig_Upsampler* upsampler;
+};
+
+/**
+ * Initialises an Upsample node.
+ *
+ * Sets the upsampler to NULL. The caller must provide an
+ * upsampler and an output block, and is responsible for freeing them
+ * afterwards.
+ *
+ * @param self the node to initialise
+ * @param context the base rate signal context
+ */
+void sig_dsp_Upsample_init(struct sig_dsp_Upsample* self,
+    struct sig_SignalContext* context);
+
+/**
+ * Allocates and initialises an Upsample node.
+ *
+ * The oversampling factor is the ratio of the base and oversampled context
+ * block sizes.
+ *
+ * @param allocator the allocator to use
+ * @param context the base rate signal context
+ * @param oversampledContext the oversampled region's signal context
+ * @param design the oversampling filters to use
+ * @param status the result. SIG_ERROR_INVALID_ARGUMENT if the design is NULL,
+ * or if the oversampled context's block size and sample rate are not the
+ * context's multiplied by the same factor of 2, 4, 8, or 16.
+ * SIG_ERROR_OUT_OF_MEMORY if an allocation fails.
+ * @return the node or NULL if it could not be created
+ */
+struct sig_dsp_Upsample* sig_dsp_Upsample_new(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context,
+    struct sig_SignalContext* oversampledContext,
+    const struct sig_OversamplingDesign* design,
+    struct sig_Status* status);
+
+/**
+ * Upsamples a block.
+ *
+ * @param signal the Upsample node
+ */
+void sig_dsp_Upsample_generate(void* signal);
+
+/**
+ * Frees an Upsample node along with its output block and upsampler.
+ *
+ * @param allocator the allocator used to create the node
+ * @param self the node to destroy
+ */
+void sig_dsp_Upsample_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_Upsample* self);
+
+
+/**
+ * @brief Lowers a signal from an oversampled region to a base rate signal
+ * context.
+ *
+ * The input is read at the oversampled context block size and written to
+ * the output at the base context block size.
+ *
+ * Inputs:
+ *  - source: the oversampled signal to downsample
+ */
+struct sig_dsp_Downsample {
+    /**
+     * @brief The node's signal.
+     */
+    struct sig_dsp_Signal signal;
+
+    /**
+     * @brief The input block at the oversampled rate.
+     */
+    struct sig_dsp_Signal_SingleSourceInput inputs;
+
+    /**
+     * @brief The output block at the base rate.
+     */
+    struct sig_dsp_Signal_SingleMonoOutput outputs;
+
+    /**
+     * @brief The filter cascade used to lower the sample rate.
+     */
+    struct sig_Downsampler* downsampler;
+};
+
+/**
+ * Initialises a Downsample node.
+ *
+ * Sets the node's downsampler to NULL. The caller must provide a
+ * downsampler and output block, and is responsible for freeing them
+ * afterwards.
+ *
+ * @param self the node to initialise
+ * @param context the base rate signal context
+ * @param oversampledContext the signal context of the oversampled region
+ */
+void sig_dsp_Downsample_init(struct sig_dsp_Downsample* self,
+    struct sig_SignalContext* context,
+    struct sig_SignalContext* oversampledContext);
+
+/**
+ * Allocates and initialises a Downsample node.
+ *
+ * The oversampling factor is the ratio of the oversampled and base context
+ * block sizes.
+ *
+ * @param allocator the allocator to use
+ * @param context the base rate signal context
+ * @param oversampledContext the signal context of the oversampled region
+ * @param design the oversampling filters to use
+ * @param status the result. SIG_ERROR_INVALID_ARGUMENT if the design is NULL,
+ * or if the oversampled context's block size and sample rate are not the
+ * context's multiplied by the same factor of 2, 4, 8, or 16.
+ * SIG_ERROR_OUT_OF_MEMORY if an allocation fails.
+ * @return the node or NULL if it could not be created
+ */
+struct sig_dsp_Downsample* sig_dsp_Downsample_new(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context,
+    struct sig_SignalContext* oversampledContext,
+    const struct sig_OversamplingDesign* design,
+    struct sig_Status* status);
+
+/**
+ * Downsamples a block.
+ *
+ * @param signal the Downsample node
+ */
+void sig_dsp_Downsample_generate(void* signal);
+
+/**
+ * Frees a Downsample node along with its output block and downsampler.
+ *
+ * @param allocator the allocator used to create the node
+ * @param self the node to destroy
+ */
+void sig_dsp_Downsample_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_Downsample* self);
 
 
 struct sig_dsp_Dust_Parameters {
@@ -4292,6 +5031,11 @@ inline float sig_filter_svf_peak(float input, float band,
 inline float sig_filter_svf_allPass(float input, float band,
     float low, float k) {
     return input - 2.0f * k * band;
+}
+
+inline float sig_filter_allpass(float x, float previousX, float previousY,
+    float a) {
+    return a * (x - previousY) + previousX;
 }
 
 inline float sig_filter_Smooth_generate(

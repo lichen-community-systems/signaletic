@@ -590,6 +590,14 @@ public:
         return sig_dsp_SoftClip_new(allocator, context);
     }
 
+    struct sig_dsp_SoftClip* SoftClip_newOversampled(
+        struct sig_Allocator* allocator, struct sig_SignalContext* context,
+        const struct sig_OversamplingDesign* design, uint8_t factor,
+        struct sig_Status* status) {
+        return sig_dsp_SoftClip_newOversampled(allocator, context, design,
+            factor, status);
+    }
+
     void SoftClip_init(struct sig_dsp_SoftClip* self,
         struct sig_SignalContext* context) {
         sig_dsp_SoftClip_init(self, context);
@@ -602,6 +610,53 @@ public:
     void SoftClip_destroy(struct sig_Allocator* allocator,
         struct sig_dsp_SoftClip* self) {
         return sig_dsp_SoftClip_destroy(allocator, self);
+    }
+
+    void Upsample_init(struct sig_dsp_Upsample* signal,
+        struct sig_SignalContext* context) {
+        sig_dsp_Upsample_init(signal, context);
+    }
+
+    struct sig_dsp_Upsample* Upsample_new(struct sig_Allocator* allocator,
+        struct sig_SignalContext* context,
+        struct sig_SignalContext* oversampledContext,
+        const struct sig_OversamplingDesign* design,
+        struct sig_Status* status) {
+        return sig_dsp_Upsample_new(allocator, context, oversampledContext,
+            design, status);
+    }
+
+    void Upsample_generate(void* signal) {
+        sig_dsp_Upsample_generate(signal);
+    }
+
+    void Upsample_destroy(struct sig_Allocator* allocator,
+        struct sig_dsp_Upsample* signal) {
+        sig_dsp_Upsample_destroy(allocator, signal);
+    }
+
+    void Downsample_init(struct sig_dsp_Downsample* signal,
+        struct sig_SignalContext* context,
+        struct sig_SignalContext* oversampledContext) {
+        sig_dsp_Downsample_init(signal, context, oversampledContext);
+    }
+
+    struct sig_dsp_Downsample* Downsample_new(
+        struct sig_Allocator* allocator, struct sig_SignalContext* context,
+        struct sig_SignalContext* oversampledContext,
+        const struct sig_OversamplingDesign* design,
+        struct sig_Status* status) {
+        return sig_dsp_Downsample_new(allocator, context,
+            oversampledContext, design, status);
+    }
+
+    void Downsample_generate(void* signal) {
+        sig_dsp_Downsample_generate(signal);
+    }
+
+    void Downsample_destroy(struct sig_Allocator* allocator,
+        struct sig_dsp_Downsample* signal) {
+        sig_dsp_Downsample_destroy(allocator, signal);
     }
 
 
@@ -1440,6 +1495,38 @@ public:
         return sig_filter_svf_allPass(input, band, low, k);
     }
 
+    float filter_allpass(float x, float previousX, float previousY,
+        float a) {
+        return sig_filter_allpass(x, previousX, previousY, a);
+    }
+
+    void filter_halfbandFIR_interpolate(void* taps, size_t numTaps,
+        float_array_ptr line, size_t length, float_array_ptr out) {
+        sig_filter_halfbandFIR_interpolate((const float*) taps, numTaps,
+            line, length, out);
+    }
+
+    void filter_halfbandFIR_decimate(void* taps, size_t numTaps,
+        float_array_ptr evenLine, float_array_ptr oddLine, size_t length,
+        float_array_ptr out) {
+        sig_filter_halfbandFIR_decimate((const float*) taps, numTaps,
+            evenLine, oddLine, length, out);
+    }
+
+    void filter_halfbandIIR_interpolate(void* coefficients,
+        size_t numCoefficients, float_array_ptr state, float_array_ptr input,
+        size_t length, float_array_ptr out) {
+        sig_filter_halfbandIIR_interpolate((const float*) coefficients,
+            numCoefficients, state, input, length, out);
+    }
+
+    void filter_halfbandIIR_decimate(void* coefficients,
+        size_t numCoefficients, float_array_ptr state, float_array_ptr input,
+        size_t length, float_array_ptr out) {
+        sig_filter_halfbandIIR_decimate((const float*) coefficients,
+            numCoefficients, state, input, length, out);
+    }
+
     void filter_Smooth_init(struct sig_filter_Smooth* self, float coeff) {
         sig_filter_Smooth_init(self, coeff);
     }
@@ -1737,6 +1824,18 @@ public:
         sig_SignalContext_destroy(allocator, self);
     }
 
+    struct sig_SignalContext* SignalContext_newOversampled(
+        struct sig_Allocator* allocator, struct sig_SignalContext* context,
+        uint8_t factor, struct sig_Status* status) {
+        return sig_SignalContext_newOversampled(allocator, context, factor,
+            status);
+    }
+
+    void SignalContext_destroyOversampled(struct sig_Allocator* allocator,
+        struct sig_SignalContext* context) {
+        sig_SignalContext_destroyOversampled(allocator, context);
+    }
+
 
     struct sig_Buffer* Buffer_new(struct sig_Allocator* allocator,
         size_t length) {
@@ -1794,6 +1893,11 @@ public:
     void BufferView_destroy(struct sig_Allocator* allocator,
         struct sig_Buffer* self) {
         sig_BufferView_destroy(allocator, self);
+    }
+
+    float_array_ptr samples_new(struct sig_Allocator* allocator,
+        size_t length) {
+        return sig_samples_new(allocator, length);
     }
 
     float_array_ptr AudioBlock_new(struct sig_Allocator* allocator,
@@ -1997,6 +2101,82 @@ public:
     void DelayLine_destroy(struct sig_Allocator* allocator,
         struct sig_DelayLine* self) {
         sig_DelayLine_destroy(allocator, self);
+    }
+
+    const struct sig_OversamplingDesign* oversampling_fir60() {
+        return &sig_oversampling_fir60;
+    }
+
+    const struct sig_OversamplingDesign* oversampling_fir90() {
+        return &sig_oversampling_fir90;
+    }
+
+    const struct sig_OversamplingDesign* oversampling_iir60() {
+        return &sig_oversampling_iir60;
+    }
+
+    const struct sig_OversamplingDesign* oversampling_iir90() {
+        return &sig_oversampling_iir90;
+    }
+
+    struct sig_Upsampler* Upsampler_new(struct sig_Allocator* allocator,
+        const struct sig_OversamplingDesign* design, uint8_t factor,
+        size_t maxBlockSize, struct sig_Status* status) {
+        return sig_Upsampler_new(allocator, design, factor, maxBlockSize,
+            status);
+    }
+
+    void Upsampler_init(struct sig_Upsampler* upsampler) {
+        sig_Upsampler_init(upsampler);
+    }
+
+    void Upsampler_generate(struct sig_Upsampler* upsampler,
+        float_array_ptr input, size_t length, float_array_ptr out,
+        struct sig_Status* status) {
+        sig_Upsampler_generate(upsampler, input, length, out, status);
+    }
+
+    void Upsampler_destroy(struct sig_Allocator* allocator,
+        struct sig_Upsampler* upsampler) {
+        sig_Upsampler_destroy(allocator, upsampler);
+    }
+
+    struct sig_Downsampler* Downsampler_new(struct sig_Allocator* allocator,
+        const struct sig_OversamplingDesign* design, uint8_t factor,
+        size_t maxBlockSize, struct sig_Status* status) {
+        return sig_Downsampler_new(allocator, design, factor, maxBlockSize,
+            status);
+    }
+
+    void Downsampler_init(struct sig_Downsampler* downsampler) {
+        sig_Downsampler_init(downsampler);
+    }
+
+    void Downsampler_generate(struct sig_Downsampler* downsampler,
+        float_array_ptr input, size_t length, float_array_ptr out,
+        struct sig_Status* status) {
+        sig_Downsampler_generate(downsampler, input, length, out, status);
+    }
+
+    void Downsampler_destroy(struct sig_Allocator* allocator,
+        struct sig_Downsampler* downsampler) {
+        sig_Downsampler_destroy(allocator, downsampler);
+    }
+
+    struct sig_Oversampler* Oversampler_new(struct sig_Allocator* allocator,
+        const struct sig_OversamplingDesign* design, uint8_t factor,
+        size_t maxBlockSize, struct sig_Status* status) {
+        return sig_Oversampler_new(allocator, design, factor, maxBlockSize,
+            status);
+    }
+
+    void Oversampler_init(struct sig_Oversampler* oversampler) {
+        sig_Oversampler_init(oversampler);
+    }
+
+    void Oversampler_destroy(struct sig_Allocator* allocator,
+        struct sig_Oversampler* oversampler) {
+        sig_Oversampler_destroy(allocator, oversampler);
     }
 
     float linearXFade(float left, float right, float mix) {

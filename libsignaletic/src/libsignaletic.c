@@ -238,6 +238,9 @@ extern inline float sig_filter_svf_peak(float input, float band,
 extern inline float sig_filter_svf_allPass(float input, float band,
     float low, float k);
 
+extern inline float sig_filter_allpass(float x, float previousX,
+    float previousY, float a);
+
 void sig_filter_Smooth_init(struct sig_filter_Smooth* self,
     float coeff) {
     self->coeff = coeff;
@@ -301,6 +304,155 @@ extern inline void sig_filter_Ladder_calcStages(
 extern inline void sig_filter_Ladder_generate(struct sig_filter_Ladder* self,
     float value, float resonance, float passbandGain,
     struct sig_filter_Ladder_Taps* taps);
+
+void sig_filter_halfbandFIR_interpolate(const float* SIG_RESTRICT taps,
+    size_t numTaps, float_array_ptr SIG_RESTRICT line, size_t length,
+    float_array_ptr SIG_RESTRICT out) {
+    const float* SIG_RESTRICT x = FLOAT_ARRAY(line);
+    float* SIG_RESTRICT y = FLOAT_ARRAY(out);
+
+    for (size_t n = 0; n < length; n++) {
+        // x[centre] is the input sample at n - M + 1.
+        const size_t centre = n + numTaps;
+        float sum = 0.0f;
+
+        for (size_t k = 0; k < numTaps; k++) {
+            sum += taps[k] * (x[centre - 1 - k] + x[centre + k]);
+        }
+
+        y[2 * n] = sum;
+        y[2 * n + 1] = x[centre];
+    }
+}
+
+void sig_filter_halfbandFIR_decimate(const float* SIG_RESTRICT taps,
+    size_t numTaps, float_array_ptr SIG_RESTRICT evenLine,
+    float_array_ptr SIG_RESTRICT oddLine, size_t length,
+    float_array_ptr SIG_RESTRICT out) {
+    const float* SIG_RESTRICT e = FLOAT_ARRAY(evenLine);
+    const float* SIG_RESTRICT o = FLOAT_ARRAY(oddLine);
+    float* SIG_RESTRICT w = FLOAT_ARRAY(out);
+
+    for (size_t n = 0; n < length; n++) {
+        // e[centre] is the even input sample at n - M + 1.
+        // o[n] is the odd input sample at n - M.
+        const size_t centre = n + numTaps;
+        float sum = o[n];
+
+        for (size_t k = 0; k < numTaps; k++) {
+            sum += taps[k] * (e[centre - 1 - k] + e[centre + k]);
+        }
+
+        w[n] = 0.5f * sum;
+    }
+}
+
+// Passes one sample through every second allpass section of a half-band IIR
+// filter's table, starting with the first coefficient.
+// The state contains each section's previous input, followed by the last
+// section's previous output.
+static inline float sig_filter_halfbandIIR_branch(
+    const float* SIG_RESTRICT coefficients, size_t numSections,
+    float* SIG_RESTRICT state, float x) {
+    for (size_t i = 0; i < numSections; i++) {
+        float y = sig_filter_allpass(x, state[i], state[i + 1],
+            coefficients[2 * i]);
+        state[i] = x;
+        x = y;
+    }
+
+    state[numSections] = x;
+
+    return x;
+}
+
+void sig_filter_halfbandIIR_interpolate(
+    const float* SIG_RESTRICT coefficients, size_t numCoefficients,
+    float_array_ptr SIG_RESTRICT state, float_array_ptr SIG_RESTRICT in,
+    size_t length, float_array_ptr SIG_RESTRICT out) {
+    const size_t numEvenSections = (numCoefficients + 1) / 2;
+    const size_t numOddSections = numCoefficients / 2;
+    float* SIG_RESTRICT evenState = FLOAT_ARRAY(state);
+    float* SIG_RESTRICT oddState = FLOAT_ARRAY(state) + numEvenSections + 1;
+    const float* SIG_RESTRICT x = FLOAT_ARRAY(in);
+    float* SIG_RESTRICT y = FLOAT_ARRAY(out);
+
+    for (size_t n = 0; n < length; n++) {
+        y[2 * n] = sig_filter_halfbandIIR_branch(coefficients,
+            numEvenSections, evenState, x[n]);
+        y[2 * n + 1] = sig_filter_halfbandIIR_branch(coefficients + 1,
+            numOddSections, oddState, x[n]);
+    }
+}
+
+void sig_filter_halfbandIIR_decimate(
+    const float* SIG_RESTRICT coefficients, size_t numCoefficients,
+    float_array_ptr SIG_RESTRICT state, float_array_ptr SIG_RESTRICT in,
+    size_t length, float_array_ptr SIG_RESTRICT out) {
+    const size_t numEvenSections = (numCoefficients + 1) / 2;
+    const size_t numOddSections = numCoefficients / 2;
+    float* SIG_RESTRICT evenState = FLOAT_ARRAY(state);
+    float* SIG_RESTRICT oddState = FLOAT_ARRAY(state) + numEvenSections + 1;
+    float* SIG_RESTRICT delayedOdd = FLOAT_ARRAY(state) + numCoefficients + 2;
+    const float* SIG_RESTRICT x = FLOAT_ARRAY(in);
+    float* SIG_RESTRICT w = FLOAT_ARRAY(out);
+    float previousOdd = *delayedOdd;
+
+    for (size_t n = 0; n < length; n++) {
+        float even = sig_filter_halfbandIIR_branch(coefficients,
+            numEvenSections, evenState, x[2 * n]);
+        w[n] = 0.5f * (even + previousOdd);
+        previousOdd = sig_filter_halfbandIIR_branch(coefficients + 1,
+            numOddSections, oddState, x[2 * n + 1]);
+    }
+
+    *delayedOdd = previousOdd;
+}
+
+// Generated tables for the oversampling filter stages.
+#include "oversampling-tables.inc"
+
+#define sig_HALFBAND_STAGE(table) {table, sizeof(table) / sizeof(float)}
+
+const struct sig_OversamplingDesign sig_oversampling_fir60 = {
+    .type = SIG_FILTER_HALFBAND_FIR,
+    .stages = {
+        sig_HALFBAND_STAGE(sig_oversampling_fir60_stage0),
+        sig_HALFBAND_STAGE(sig_oversampling_fir60_stage1),
+        sig_HALFBAND_STAGE(sig_oversampling_fir60_stage2),
+        sig_HALFBAND_STAGE(sig_oversampling_fir60_stage3)
+    }
+};
+
+const struct sig_OversamplingDesign sig_oversampling_fir90 = {
+    .type = SIG_FILTER_HALFBAND_FIR,
+    .stages = {
+        sig_HALFBAND_STAGE(sig_oversampling_fir90_stage0),
+        sig_HALFBAND_STAGE(sig_oversampling_fir90_stage1),
+        sig_HALFBAND_STAGE(sig_oversampling_fir90_stage2),
+        sig_HALFBAND_STAGE(sig_oversampling_fir90_stage3)
+    }
+};
+
+const struct sig_OversamplingDesign sig_oversampling_iir60 = {
+    .type = SIG_FILTER_HALFBAND_IIR,
+    .stages = {
+        sig_HALFBAND_STAGE(sig_oversampling_iir60_stage0),
+        sig_HALFBAND_STAGE(sig_oversampling_iir60_stage1),
+        sig_HALFBAND_STAGE(sig_oversampling_iir60_stage2),
+        sig_HALFBAND_STAGE(sig_oversampling_iir60_stage3)
+    }
+};
+
+const struct sig_OversamplingDesign sig_oversampling_iir90 = {
+    .type = SIG_FILTER_HALFBAND_IIR,
+    .stages = {
+        sig_HALFBAND_STAGE(sig_oversampling_iir90_stage0),
+        sig_HALFBAND_STAGE(sig_oversampling_iir90_stage1),
+        sig_HALFBAND_STAGE(sig_oversampling_iir90_stage2),
+        sig_HALFBAND_STAGE(sig_oversampling_iir90_stage3)
+    }
+};
 
 // TODO: Unit tests.
 float sig_waveform_sine(float phase) {
@@ -541,12 +693,11 @@ void sig_List_init(struct sig_List* self, void** items,
     self->capacity = capacity;
 }
 
-// TODO: Unit tests.
 void sig_List_insert(struct sig_List* self,
     size_t index, void* item, struct sig_Status* status) {
     // We don't support sparse lists
     // or any kind of index wrapping.
-    if (index > self->length || index < 0) {
+    if (index > self->length) {
         sig_Status_reportResult(status, SIG_ERROR_INDEX_OUT_OF_BOUNDS);
         return;
     }
@@ -561,10 +712,11 @@ void sig_List_insert(struct sig_List* self,
         return;
     }
 
-    for (size_t i = self->length - 1; i >= 0; i--) {
-        self->items[i + 1] = self->items[i];
+    for (size_t i = self->length; i > index; i--) {
+        self->items[i] = self->items[i - 1];
     }
 
+    self->items[index] = item;
     self->length++;
 
     sig_Status_reportResult(status, SIG_RESULT_SUCCESS);
@@ -605,10 +757,9 @@ void* sig_List_pop(struct sig_List* self,
     return item;
 }
 
-// TODO: Unit tests.
 void* sig_List_remove(struct sig_List* self, size_t index,
     struct sig_Status* status) {
-    if (index >= self->length || index < 1) {
+    if (index >= self->length) {
         sig_Status_reportResult(status, SIG_ERROR_INDEX_OUT_OF_BOUNDS);
         return NULL;
     }
@@ -619,7 +770,7 @@ void* sig_List_remove(struct sig_List* self, size_t index,
 
     void* removedItem = self->items[index];
 
-    for (size_t i = index + 1; i < self->length - 1; i++) {
+    for (size_t i = index + 1; i < self->length; i++) {
         void* item = self->items[i];
         self->items[i - 1] = item;
     }
@@ -1092,6 +1243,685 @@ void sig_DelayLine_destroy(struct sig_Allocator* allocator,
     struct sig_DelayLine* self) {
     sig_Buffer_destroy(allocator, self->buffer);
     allocator->impl->free(allocator, self);
+}
+
+// Returns the number of half-band stages needed for a given oversampling
+// factor. Returns 0 if the factor is not 2, 4, 8, or 16.
+static inline size_t sig_oversampling_numStages(uint8_t factor) {
+    for (size_t i = 1; i <= sig_OVERSAMPLING_MAX_STAGES; i++) {
+        if (factor == 1 << i) {
+            return i;
+        }
+    }
+
+    return 0;
+}
+
+// Returns the delay at DC of a half-band stage in one direction,
+// in samples at the stage's higher rate.
+static inline float sig_oversampling_stageDelay(
+    const struct sig_OversamplingDesign* design, size_t stageIdx) {
+    const struct sig_filter_HalfbandStage* stage = &design->stages[stageIdx];
+
+    if (design->type == SIG_FILTER_HALFBAND_FIR) {
+        return (float) (2 * stage->numCoefficients - 1);
+    }
+
+    float delay = 0.5f;
+    for (size_t i = 0; i < stage->numCoefficients; i++) {
+        const float a = stage->coefficients[i];
+        delay += (1.0f - a) / (1.0f + a);
+    }
+
+    return delay;
+}
+
+// Returns the delay at DC of a cascade's first stages in one direction,
+// in samples at the lowest rate.
+static inline float sig_oversampling_cascadeDelay(
+    const struct sig_OversamplingDesign* design, size_t numStages) {
+    float delay = 0.0f;
+
+    for (size_t i = 0; i < numStages; i++) {
+        delay += sig_oversampling_stageDelay(design, i) /
+            (float) ((size_t) 2 << i);
+    }
+
+    return delay;
+}
+
+// Returns the number of samples that an FIR upsampler delays the input
+// of its last stage. With this delay, the latency of a round trip through
+// the upsampler and a downsampler is a whole number of samples at the lowest
+// rate.
+static inline size_t sig_oversampling_lastStageDelay(
+    const struct sig_OversamplingDesign* design, size_t numStages) {
+    if (design->type != SIG_FILTER_HALFBAND_FIR) {
+        return 0;
+    }
+
+    // The round trip's latency without the delay, in samples at the last
+    // stage's input rate.
+    const size_t unit = (size_t) 1 << (numStages - 1);
+    size_t latency = 0;
+    for (size_t i = 0; i < numStages; i++) {
+        latency += (2 * design->stages[i].numCoefficients - 1) *
+            (unit >> i);
+    }
+
+    return (unit - latency % unit) % unit;
+}
+
+static inline size_t sig_oversampling_lineLength(size_t historyLength,
+    size_t filterHistoryLength, size_t blockLength) {
+    return historyLength + (blockLength > filterHistoryLength ? blockLength :
+        filterHistoryLength);
+}
+
+static inline void sig_oversampling_clearBuffers(float_array_ptr* buffers) {
+    for (size_t i = 0; i < sig_OVERSAMPLING_MAX_STAGES; i++) {
+        buffers[i] = NULL;
+    }
+}
+
+static inline void sig_oversampling_freeBuffers(
+    struct sig_Allocator* allocator, float_array_ptr* buffers) {
+    for (size_t i = 0; i < sig_OVERSAMPLING_MAX_STAGES; i++) {
+        if (buffers[i] != NULL) {
+            allocator->impl->free(allocator, buffers[i]);
+        }
+    }
+}
+
+static inline size_t sig_Upsampler_historyLength(struct sig_Upsampler* self,
+    size_t stageIdx) {
+    const size_t filterHistoryLength =
+        2 * self->design->stages[stageIdx].numCoefficients - 1;
+
+    return (size_t) 2 << stageIdx == self->factor ?
+        filterHistoryLength + self->lastStageDelay : filterHistoryLength;
+}
+
+static inline size_t sig_Upsampler_stateLength(struct sig_Upsampler* self,
+    size_t stageIdx) {
+    const size_t numCoefficients =
+        self->design->stages[stageIdx].numCoefficients;
+
+    if (self->design->type == SIG_FILTER_HALFBAND_IIR) {
+        return numCoefficients + 2;
+    }
+
+    return sig_oversampling_lineLength(
+        sig_Upsampler_historyLength(self, stageIdx), 2 * numCoefficients - 1,
+        self->maxBlockSize << stageIdx);
+}
+
+static inline bool sig_Upsampler_allocateBuffers(
+    struct sig_Allocator* allocator, struct sig_Upsampler* self) {
+    const size_t numStages = sig_oversampling_numStages(self->factor);
+
+    for (size_t i = 0; i < numStages; i++) {
+        self->state[i] = sig_samples_new(allocator,
+            sig_Upsampler_stateLength(self, i));
+        if (self->state[i] == NULL) {
+            return false;
+        }
+
+        if (i == numStages - 1) {
+            break;
+        }
+
+        self->blocks[i] = sig_samples_new(allocator,
+            self->maxBlockSize << (i + 1));
+        if (self->blocks[i] == NULL) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+struct sig_Upsampler* sig_Upsampler_new(struct sig_Allocator* allocator,
+    const struct sig_OversamplingDesign* design, uint8_t factor,
+    size_t maxBlockSize, struct sig_Status* status) {
+    const size_t numStages = sig_oversampling_numStages(factor);
+    if (design == NULL || numStages == 0 || maxBlockSize == 0) {
+        sig_Status_reportResult(status, SIG_ERROR_INVALID_ARGUMENT);
+        return NULL;
+    }
+
+    struct sig_Upsampler* self = sig_MALLOC(allocator, struct sig_Upsampler);
+    if (self == NULL) {
+        sig_Status_reportResult(status, SIG_ERROR_OUT_OF_MEMORY);
+        return NULL;
+    }
+
+    self->design = design;
+    self->factor = factor;
+    self->maxBlockSize = maxBlockSize;
+    self->lastStageDelay = sig_oversampling_lastStageDelay(design, numStages);
+    self->latency = sig_oversampling_cascadeDelay(design, numStages) +
+        (float) self->lastStageDelay / (float) (factor / 2);
+    sig_oversampling_clearBuffers(self->state);
+    sig_oversampling_clearBuffers(self->blocks);
+
+    if (!sig_Upsampler_allocateBuffers(allocator, self)) {
+        sig_Upsampler_destroy(allocator, self);
+        sig_Status_reportResult(status, SIG_ERROR_OUT_OF_MEMORY);
+        return NULL;
+    }
+
+    sig_Upsampler_init(self);
+    sig_Status_reportResult(status, SIG_RESULT_SUCCESS);
+
+    return self;
+}
+
+void sig_Upsampler_init(struct sig_Upsampler* self) {
+    const size_t numStages = sig_oversampling_numStages(self->factor);
+
+    for (size_t i = 0; i < numStages; i++) {
+        sig_fillWithSilence(self->state[i],
+            sig_Upsampler_stateLength(self, i));
+        self->historyStart[i] = 0;
+    }
+
+    self->samplesSinceDenormalCheck = 0;
+}
+
+// Makes room in an FIR line for a block of new samples after the history
+// starting at historyStart. If the block doesn't fit, the history is
+// moved to the front of the line and historyStart is reset to 0.
+static inline void sig_oversampling_ensureContiguousSpace(float* line,
+    size_t historyLength, size_t freeLength, size_t* historyStart,
+    size_t length) {
+    if (*historyStart + length <= freeLength) {
+        return;
+    }
+
+    const float* history = line + *historyStart;
+    for (size_t i = 0; i < historyLength; i++) {
+        line[i] = history[i];
+    }
+    *historyStart = 0;
+}
+
+static inline void sig_oversampling_copy(const float* SIG_RESTRICT source,
+    size_t length, float* SIG_RESTRICT destination) {
+    for (size_t i = 0; i < length; i++) {
+        destination[i] = source[i];
+    }
+}
+
+#define sig_OVERSAMPLING_DENORMAL_CHECK_INTERVAL 64
+
+// Zeroes an IIR stage's filter memory when its magnitude is below 1e-15.
+// Without this check, memory decays into denormal values after the input
+// goes silent. Arithmetic on denormal values is slow on some processors.
+static inline void sig_oversampling_flushState(float* SIG_RESTRICT state,
+    size_t length) {
+    const float threshold = 1e-15f;
+
+    for (size_t i = 0; i < length; i++) {
+        if (state[i] < threshold && state[i] > -threshold) {
+            state[i] = 0.0f;
+        }
+    }
+}
+
+static inline bool sig_oversampling_isDenormalCheckDue(
+    size_t* samplesSinceDenormalCheck, size_t length) {
+    *samplesSinceDenormalCheck += length;
+    if (*samplesSinceDenormalCheck <
+        sig_OVERSAMPLING_DENORMAL_CHECK_INTERVAL) {
+        return false;
+    }
+
+    *samplesSinceDenormalCheck = 0;
+
+    return true;
+}
+
+
+typedef void (*sig_Upsampler_generateStageFn)(struct sig_Upsampler* self,
+    size_t stageIdx, float_array_ptr in, size_t length, float_array_ptr out);
+
+static inline void sig_Upsampler_generateFIRStage(struct sig_Upsampler* self,
+    size_t stageIdx, float_array_ptr SIG_RESTRICT in, size_t length,
+    float_array_ptr SIG_RESTRICT out) {
+    const struct sig_filter_HalfbandStage* stage =
+        &self->design->stages[stageIdx];
+    const size_t historyLength = sig_Upsampler_historyLength(self, stageIdx);
+    const size_t freeLength = sig_Upsampler_stateLength(self, stageIdx) -
+        historyLength;
+    float* line = FLOAT_ARRAY(self->state[stageIdx]);
+
+    sig_oversampling_ensureContiguousSpace(line, historyLength, freeLength,
+        &self->historyStart[stageIdx], length);
+    const size_t historyStart = self->historyStart[stageIdx];
+    sig_oversampling_copy(FLOAT_ARRAY(in), length,
+        line + historyStart + historyLength);
+    sig_filter_halfbandFIR_interpolate(stage->coefficients,
+        stage->numCoefficients, line + historyStart, length, out);
+    self->historyStart[stageIdx] = historyStart + length;
+}
+
+static inline void sig_Upsampler_generateIIRStage(struct sig_Upsampler* self,
+    size_t stageIdx, float_array_ptr SIG_RESTRICT in, size_t length,
+    float_array_ptr SIG_RESTRICT out) {
+    const struct sig_filter_HalfbandStage* stage =
+        &self->design->stages[stageIdx];
+
+    sig_filter_halfbandIIR_interpolate(stage->coefficients,
+        stage->numCoefficients, self->state[stageIdx], in, length, out);
+}
+
+static inline void sig_Upsampler_generateStages(struct sig_Upsampler* self,
+    float_array_ptr SIG_RESTRICT in, size_t length,
+    float_array_ptr SIG_RESTRICT out,
+    sig_Upsampler_generateStageFn generateStage) {
+    const size_t numStages = sig_oversampling_numStages(self->factor);
+    float_array_ptr stageIn = in;
+
+    for (size_t i = 0; i < numStages; i++) {
+        float_array_ptr stageOut = i == numStages - 1 ? out :
+            self->blocks[i];
+
+        generateStage(self, i, stageIn, length << i, stageOut);
+        stageIn = stageOut;
+    }
+}
+
+static inline void sig_Upsampler_flushState(struct sig_Upsampler* self) {
+    const size_t numStages = sig_oversampling_numStages(self->factor);
+
+    for (size_t i = 0; i < numStages; i++) {
+        sig_oversampling_flushState(FLOAT_ARRAY(self->state[i]),
+            sig_Upsampler_stateLength(self, i));
+    }
+}
+
+static inline void sig_Upsampler_generateIIR(struct sig_Upsampler* self,
+    float_array_ptr SIG_RESTRICT in, size_t length,
+    float_array_ptr SIG_RESTRICT out) {
+    const size_t factor = self->factor;
+    const size_t interval = sig_OVERSAMPLING_DENORMAL_CHECK_INTERVAL;
+
+    for (size_t i = 0; i < length; i += interval) {
+        const size_t remaining = length - i;
+        const size_t partLength = remaining < interval ? remaining : interval;
+
+        sig_Upsampler_generateStages(self, FLOAT_ARRAY(in) + i, partLength,
+            FLOAT_ARRAY(out) + i * factor, sig_Upsampler_generateIIRStage);
+        if (sig_oversampling_isDenormalCheckDue(
+            &self->samplesSinceDenormalCheck, partLength)) {
+            sig_Upsampler_flushState(self);
+        }
+    }
+}
+
+void sig_Upsampler_generate(struct sig_Upsampler* self,
+    float_array_ptr SIG_RESTRICT in, size_t length,
+    float_array_ptr SIG_RESTRICT out, struct sig_Status* status) {
+    if (length > self->maxBlockSize) {
+        sig_Status_reportResult(status, SIG_ERROR_EXCEEDS_CAPACITY);
+        return;
+    }
+
+    if (self->design->type == SIG_FILTER_HALFBAND_FIR) {
+        sig_Upsampler_generateStages(self, in, length, out,
+            sig_Upsampler_generateFIRStage);
+    } else {
+        sig_Upsampler_generateIIR(self, in, length, out);
+    }
+
+    sig_Status_reportResult(status, SIG_RESULT_SUCCESS);
+}
+
+void sig_Upsampler_destroy(struct sig_Allocator* allocator,
+    struct sig_Upsampler* self) {
+    sig_oversampling_freeBuffers(allocator, self->state);
+    sig_oversampling_freeBuffers(allocator, self->blocks);
+    allocator->impl->free(allocator, self);
+}
+
+static inline size_t sig_Downsampler_evenLineLength(
+    struct sig_Downsampler* self, size_t stageIdx) {
+    const size_t historyLength =
+        2 * self->design->stages[stageIdx].numCoefficients - 1;
+
+    return sig_oversampling_lineLength(historyLength, historyLength,
+        self->maxBlockSize << stageIdx);
+}
+
+static inline size_t sig_Downsampler_oddLineLength(
+    struct sig_Downsampler* self, size_t stageIdx) {
+    const size_t historyLength =
+        self->design->stages[stageIdx].numCoefficients;
+
+    return sig_oversampling_lineLength(historyLength, historyLength,
+        self->maxBlockSize << stageIdx);
+}
+
+// Returns the number of samples in the filter memory of a stage.
+// For a FIR stage, memory is a line of even samples followed by a line
+// of odd samples.
+static inline size_t sig_Downsampler_stateLength(struct sig_Downsampler* self,
+    size_t stageIdx) {
+    if (self->design->type == SIG_FILTER_HALFBAND_IIR) {
+        return self->design->stages[stageIdx].numCoefficients + 3;
+    }
+
+    return sig_Downsampler_evenLineLength(self, stageIdx) +
+        sig_Downsampler_oddLineLength(self, stageIdx);
+}
+
+static inline bool sig_Downsampler_allocateBuffers(
+    struct sig_Allocator* allocator, struct sig_Downsampler* self) {
+    const size_t numStages = sig_oversampling_numStages(self->factor);
+
+    for (size_t i = 0; i < numStages; i++) {
+        self->state[i] = sig_samples_new(allocator,
+            sig_Downsampler_stateLength(self, i));
+        if (self->state[i] == NULL) {
+            return false;
+        }
+
+        if (i == 0) {
+            continue;
+        }
+
+        self->blocks[i] = sig_samples_new(allocator, self->maxBlockSize << i);
+        if (self->blocks[i] == NULL) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+struct sig_Downsampler* sig_Downsampler_new(struct sig_Allocator* allocator,
+    const struct sig_OversamplingDesign* design, uint8_t factor,
+    size_t maxBlockSize, struct sig_Status* status) {
+    const size_t numStages = sig_oversampling_numStages(factor);
+    if (design == NULL || numStages == 0 || maxBlockSize == 0) {
+        sig_Status_reportResult(status, SIG_ERROR_INVALID_ARGUMENT);
+        return NULL;
+    }
+
+    struct sig_Downsampler* self = sig_MALLOC(allocator,
+        struct sig_Downsampler);
+    if (self == NULL) {
+        sig_Status_reportResult(status, SIG_ERROR_OUT_OF_MEMORY);
+        return NULL;
+    }
+
+    self->design = design;
+    self->factor = factor;
+    self->maxBlockSize = maxBlockSize;
+    self->latency = sig_oversampling_cascadeDelay(design, numStages);
+    sig_oversampling_clearBuffers(self->state);
+    sig_oversampling_clearBuffers(self->blocks);
+
+    if (!sig_Downsampler_allocateBuffers(allocator, self)) {
+        sig_Downsampler_destroy(allocator, self);
+        sig_Status_reportResult(status, SIG_ERROR_OUT_OF_MEMORY);
+        return NULL;
+    }
+
+    sig_Downsampler_init(self);
+    sig_Status_reportResult(status, SIG_RESULT_SUCCESS);
+
+    return self;
+}
+
+void sig_Downsampler_init(struct sig_Downsampler* self) {
+    const size_t numStages = sig_oversampling_numStages(self->factor);
+
+    for (size_t i = 0; i < numStages; i++) {
+        sig_fillWithSilence(self->state[i],
+            sig_Downsampler_stateLength(self, i));
+        self->evenHistoryStart[i] = 0;
+        self->oddHistoryStart[i] = 0;
+    }
+
+    self->samplesSinceDenormalCheck = 0;
+}
+
+typedef void (*sig_Downsampler_generateStageFn)(struct sig_Downsampler* self,
+    size_t stageIdx, float_array_ptr in, size_t length, float_array_ptr out);
+
+static inline void sig_Downsampler_generateFIRStage(
+    struct sig_Downsampler* self, size_t stageIdx,
+    float_array_ptr SIG_RESTRICT in, size_t length,
+    float_array_ptr SIG_RESTRICT out) {
+    const struct sig_filter_HalfbandStage* stage =
+        &self->design->stages[stageIdx];
+    const size_t evenHistoryLength = 2 * stage->numCoefficients - 1;
+    const size_t oddHistoryLength = stage->numCoefficients;
+    const size_t evenLineLength = sig_Downsampler_evenLineLength(self,
+        stageIdx);
+    const size_t oddLineLength = sig_Downsampler_oddLineLength(self,
+        stageIdx);
+    float* evenLine = FLOAT_ARRAY(self->state[stageIdx]);
+    float* oddLine = evenLine + evenLineLength;
+
+    sig_oversampling_ensureContiguousSpace(evenLine, evenHistoryLength,
+        evenLineLength - evenHistoryLength,
+        &self->evenHistoryStart[stageIdx], length);
+    sig_oversampling_ensureContiguousSpace(oddLine, oddHistoryLength,
+        oddLineLength - oddHistoryLength, &self->oddHistoryStart[stageIdx],
+        length);
+
+    const size_t evenHistoryStart = self->evenHistoryStart[stageIdx];
+    const size_t oddHistoryStart = self->oddHistoryStart[stageIdx];
+    const float* SIG_RESTRICT source = FLOAT_ARRAY(in);
+    float* SIG_RESTRICT evenBlock = evenLine + evenHistoryStart +
+        evenHistoryLength;
+    float* SIG_RESTRICT oddBlock = oddLine + oddHistoryStart +
+        oddHistoryLength;
+    for (size_t i = 0; i < length; i++) {
+        evenBlock[i] = source[2 * i];
+        oddBlock[i] = source[2 * i + 1];
+    }
+
+    sig_filter_halfbandFIR_decimate(stage->coefficients,
+        stage->numCoefficients, evenLine + evenHistoryStart,
+        oddLine + oddHistoryStart, length, out);
+    self->evenHistoryStart[stageIdx] = evenHistoryStart + length;
+    self->oddHistoryStart[stageIdx] = oddHistoryStart + length;
+}
+
+static inline void sig_Downsampler_generateIIRStage(
+    struct sig_Downsampler* self, size_t stageIdx,
+    float_array_ptr SIG_RESTRICT in, size_t length,
+    float_array_ptr SIG_RESTRICT out) {
+    const struct sig_filter_HalfbandStage* stage =
+        &self->design->stages[stageIdx];
+
+    sig_filter_halfbandIIR_decimate(stage->coefficients,
+        stage->numCoefficients, self->state[stageIdx], in, length, out);
+}
+
+static inline void sig_Downsampler_generateStages(
+    struct sig_Downsampler* self, float_array_ptr SIG_RESTRICT in,
+    size_t length, float_array_ptr SIG_RESTRICT out,
+    sig_Downsampler_generateStageFn generateStage) {
+    const size_t numStages = sig_oversampling_numStages(self->factor);
+    float_array_ptr stageIn = in;
+
+    for (size_t i = numStages; i > 0; i--) {
+        const size_t stageIdx = i - 1;
+        float_array_ptr stageOut = stageIdx == 0 ? out :
+            self->blocks[stageIdx];
+
+        generateStage(self, stageIdx, stageIn, length << stageIdx, stageOut);
+        stageIn = stageOut;
+    }
+}
+
+static inline void sig_Downsampler_flushState(struct sig_Downsampler* self) {
+    const size_t numStages = sig_oversampling_numStages(self->factor);
+
+    for (size_t i = 0; i < numStages; i++) {
+        sig_oversampling_flushState(FLOAT_ARRAY(self->state[i]),
+            sig_Downsampler_stateLength(self, i));
+    }
+}
+
+static inline void sig_Downsampler_generateIIR(struct sig_Downsampler* self,
+    float_array_ptr SIG_RESTRICT in, size_t length,
+    float_array_ptr SIG_RESTRICT out) {
+    const size_t factor = self->factor;
+    const size_t interval = sig_OVERSAMPLING_DENORMAL_CHECK_INTERVAL;
+
+    for (size_t i = 0; i < length; i += interval) {
+        const size_t remaining = length - i;
+        const size_t partLength = remaining < interval ? remaining : interval;
+
+        sig_Downsampler_generateStages(self, FLOAT_ARRAY(in) + i * factor,
+            partLength, FLOAT_ARRAY(out) + i,
+            sig_Downsampler_generateIIRStage);
+        if (sig_oversampling_isDenormalCheckDue(
+            &self->samplesSinceDenormalCheck, partLength)) {
+            sig_Downsampler_flushState(self);
+        }
+    }
+}
+
+void sig_Downsampler_generate(struct sig_Downsampler* self,
+    float_array_ptr SIG_RESTRICT in, size_t length,
+    float_array_ptr SIG_RESTRICT out, struct sig_Status* status) {
+    if (length > self->maxBlockSize) {
+        sig_Status_reportResult(status, SIG_ERROR_EXCEEDS_CAPACITY);
+        return;
+    }
+
+    if (self->design->type == SIG_FILTER_HALFBAND_FIR) {
+        sig_Downsampler_generateStages(self, in, length, out,
+            sig_Downsampler_generateFIRStage);
+    } else {
+        sig_Downsampler_generateIIR(self, in, length, out);
+    }
+
+    sig_Status_reportResult(status, SIG_RESULT_SUCCESS);
+}
+
+void sig_Downsampler_destroy(struct sig_Allocator* allocator,
+    struct sig_Downsampler* self) {
+    sig_oversampling_freeBuffers(allocator, self->state);
+    sig_oversampling_freeBuffers(allocator, self->blocks);
+    allocator->impl->free(allocator, self);
+}
+
+static inline bool sig_Oversampler_allocateMembers(
+    struct sig_Allocator* allocator, struct sig_Oversampler* self,
+    const struct sig_OversamplingDesign* design, uint8_t factor,
+    size_t maxBlockSize, struct sig_Status* status) {
+    self->upsampler = sig_Upsampler_new(allocator, design, factor,
+        maxBlockSize, status);
+    if (self->upsampler == NULL) {
+        return false;
+    }
+
+    self->downsampler = sig_Downsampler_new(allocator, design, factor,
+        maxBlockSize, status);
+    if (self->downsampler == NULL) {
+        return false;
+    }
+
+    self->block = sig_samples_new(allocator, maxBlockSize * factor);
+
+    return self->block != NULL;
+}
+
+struct sig_Oversampler* sig_Oversampler_new(struct sig_Allocator* allocator,
+    const struct sig_OversamplingDesign* design, uint8_t factor,
+    size_t maxBlockSize, struct sig_Status* status) {
+    if (design == NULL || sig_oversampling_numStages(factor) == 0 ||
+        maxBlockSize == 0) {
+        sig_Status_reportResult(status, SIG_ERROR_INVALID_ARGUMENT);
+        return NULL;
+    }
+
+    struct sig_Oversampler* self = sig_MALLOC(allocator,
+        struct sig_Oversampler);
+    if (self == NULL) {
+        sig_Status_reportResult(status, SIG_ERROR_OUT_OF_MEMORY);
+        return NULL;
+    }
+
+    self->upsampler = NULL;
+    self->downsampler = NULL;
+    self->block = NULL;
+
+    bool didAllocate = sig_Oversampler_allocateMembers(allocator, self, design,
+        factor, maxBlockSize, status);
+
+    if (!didAllocate) {
+        sig_Oversampler_destroy(allocator, self);
+        sig_Status_reportResult(status, SIG_ERROR_OUT_OF_MEMORY);
+        return NULL;
+    }
+
+    self->latency = self->upsampler->latency + self->downsampler->latency;
+    sig_Status_reportResult(status, SIG_RESULT_SUCCESS);
+
+    return self;
+}
+
+void sig_Oversampler_init(struct sig_Oversampler* self) {
+    sig_Upsampler_init(self->upsampler);
+    sig_Downsampler_init(self->downsampler);
+}
+
+void sig_Oversampler_destroy(struct sig_Allocator* allocator,
+    struct sig_Oversampler* self) {
+    if (self->upsampler != NULL) {
+        sig_Upsampler_destroy(allocator, self->upsampler);
+    }
+
+    if (self->downsampler != NULL) {
+        sig_Downsampler_destroy(allocator, self->downsampler);
+    }
+
+    if (self->block != NULL) {
+        allocator->impl->free(allocator, self->block);
+    }
+
+    allocator->impl->free(allocator, self);
+}
+
+struct sig_SignalContext* sig_SignalContext_newOversampled(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context,
+    uint8_t factor, struct sig_Status* status) {
+    if (sig_oversampling_numStages(factor) == 0) {
+        sig_Status_reportResult(status, SIG_ERROR_INVALID_ARGUMENT);
+        return NULL;
+    }
+
+    struct sig_AudioSettings* audioSettings = sig_MALLOC(allocator,
+        struct sig_AudioSettings);
+    if (audioSettings == NULL) {
+        sig_Status_reportResult(status, SIG_ERROR_OUT_OF_MEMORY);
+        return NULL;
+    }
+
+    audioSettings->sampleRate = context->audioSettings->sampleRate *
+        (float) factor;
+    audioSettings->numChannels = context->audioSettings->numChannels;
+    audioSettings->blockSize = context->audioSettings->blockSize * factor;
+    sig_Status_reportResult(status, SIG_RESULT_SUCCESS);
+
+    return sig_SignalContext_new(allocator, audioSettings);
+}
+
+void sig_SignalContext_destroyOversampled(struct sig_Allocator* allocator,
+    struct sig_SignalContext* self) {
+    struct sig_AudioSettings* audioSettings = self->audioSettings;
+
+    sig_SignalContext_destroy(allocator, self);
+    sig_AudioSettings_destroy(allocator, audioSettings);
 }
 
 extern inline float sig_linearXFade(float left, float right,
@@ -2540,6 +3370,7 @@ void sig_dsp_SoftClip_init(struct sig_dsp_SoftClip* self,
     sig_dsp_Signal_init(self, context, *sig_dsp_SoftClip_generate);
 
     self->parameters.threshold = 0.8f;
+    self->oversampler = NULL;
 
     sig_CONNECT_TO_SILENCE(self, source, context);
 }
@@ -2556,8 +3387,63 @@ struct sig_dsp_SoftClip* sig_dsp_SoftClip_new(
     return self;
 }
 
+struct sig_dsp_SoftClip* sig_dsp_SoftClip_newOversampled(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context,
+    const struct sig_OversamplingDesign* design, uint8_t factor,
+    struct sig_Status* status) {
+    struct sig_dsp_SoftClip* self = sig_MALLOC(allocator,
+        struct sig_dsp_SoftClip);
+    if (self == NULL) {
+        sig_Status_reportResult(status, SIG_ERROR_OUT_OF_MEMORY);
+        return NULL;
+    }
+
+    sig_dsp_SoftClip_init(self, context);
+    self->outputs.main = sig_AudioBlock_new(allocator,
+        context->audioSettings);
+    if (self->outputs.main == NULL) {
+        sig_dsp_Signal_destroy(allocator, self);
+        sig_Status_reportResult(status, SIG_ERROR_OUT_OF_MEMORY);
+        return NULL;
+    }
+
+    sig_fillWithSilence(self->outputs.main,
+        context->audioSettings->blockSize);
+    self->oversampler = sig_Oversampler_new(allocator, design, factor,
+        context->audioSettings->blockSize, status);
+    if (self->oversampler == NULL) {
+        sig_dsp_SoftClip_destroy(allocator, self);
+        return NULL;
+    }
+
+    return self;
+}
+
+static inline void sig_dsp_SoftClip_generateOversampled(
+    struct sig_dsp_SoftClip* self) {
+    const float threshold = self->parameters.threshold;
+    const size_t blockSize = self->signal.audioSettings->blockSize;
+    struct sig_Oversampler* oversampler = self->oversampler;
+    const size_t oversampledBlockSize = blockSize *
+        oversampler->upsampler->factor;
+    float* SIG_RESTRICT block = FLOAT_ARRAY(oversampler->block);
+
+    sig_Upsampler_generate(oversampler->upsampler, self->inputs.source,
+        blockSize, oversampler->block, NULL);
+    for (size_t i = 0; i < oversampledBlockSize; i++) {
+        block[i] = sig_softClip(block[i], threshold);
+    }
+    sig_Downsampler_generate(oversampler->downsampler, oversampler->block,
+        blockSize, self->outputs.main, NULL);
+}
+
 void sig_dsp_SoftClip_generate(void* signal) {
     struct sig_dsp_SoftClip* self = (struct sig_dsp_SoftClip*) signal;
+    if (self->oversampler != NULL) {
+        sig_dsp_SoftClip_generateOversampled(self);
+        return;
+    }
+
     const float threshold = self->parameters.threshold;
 
     const size_t blockSize = self->signal.audioSettings->blockSize;
@@ -2571,6 +3457,163 @@ void sig_dsp_SoftClip_generate(void* signal) {
 
 void sig_dsp_SoftClip_destroy(struct sig_Allocator* allocator,
     struct sig_dsp_SoftClip* self) {
+    if (self->oversampler != NULL) {
+        sig_Oversampler_destroy(allocator, self->oversampler);
+    }
+
+    sig_dsp_Signal_SingleMonoOutput_destroyAudioBlocks(allocator,
+        &self->outputs);
+    sig_dsp_Signal_destroy(allocator, self);
+}
+
+
+// Returns the oversampling factor of a region's context,
+// i.e. its block size and sample rate divided by the base context's.
+// Returns 0 if the two ratios differ or are not 2, 4, 8, or 16.
+static inline uint8_t sig_dsp_oversamplingFactor(
+    struct sig_SignalContext* context,
+    struct sig_SignalContext* oversampledContext) {
+    const struct sig_AudioSettings* base = context->audioSettings;
+    const struct sig_AudioSettings* oversampled =
+        oversampledContext->audioSettings;
+
+    for (uint8_t factor = 2; factor <= 16; factor *= 2) {
+        if (oversampled->blockSize == base->blockSize * factor &&
+            oversampled->sampleRate == base->sampleRate * (float) factor) {
+            return factor;
+        }
+    }
+
+    return 0;
+}
+
+void sig_dsp_Upsample_init(struct sig_dsp_Upsample* self,
+    struct sig_SignalContext* context) {
+    sig_dsp_Signal_init(self, context, *sig_dsp_Upsample_generate);
+    self->upsampler = NULL;
+    sig_CONNECT_TO_SILENCE(self, source, context);
+}
+
+struct sig_dsp_Upsample* sig_dsp_Upsample_new(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context,
+    struct sig_SignalContext* oversampledContext,
+    const struct sig_OversamplingDesign* design,
+    struct sig_Status* status) {
+    const uint8_t factor = sig_dsp_oversamplingFactor(context,
+        oversampledContext);
+    if (factor == 0) {
+        sig_Status_reportResult(status, SIG_ERROR_INVALID_ARGUMENT);
+        return NULL;
+    }
+
+    struct sig_dsp_Upsample* self = sig_MALLOC(allocator,
+        struct sig_dsp_Upsample);
+    if (self == NULL) {
+        sig_Status_reportResult(status, SIG_ERROR_OUT_OF_MEMORY);
+        return NULL;
+    }
+
+    sig_dsp_Upsample_init(self, context);
+    self->outputs.main = sig_AudioBlock_new(allocator,
+        oversampledContext->audioSettings);
+    if (self->outputs.main == NULL) {
+        sig_dsp_Signal_destroy(allocator, self);
+        sig_Status_reportResult(status, SIG_ERROR_OUT_OF_MEMORY);
+        return NULL;
+    }
+
+    sig_fillWithSilence(self->outputs.main,
+        oversampledContext->audioSettings->blockSize);
+    self->upsampler = sig_Upsampler_new(allocator, design, factor,
+        context->audioSettings->blockSize, status);
+    if (self->upsampler == NULL) {
+        sig_dsp_Upsample_destroy(allocator, self);
+        return NULL;
+    }
+
+    return self;
+}
+
+void sig_dsp_Upsample_generate(void* signal) {
+    struct sig_dsp_Upsample* self = (struct sig_dsp_Upsample*) signal;
+
+    sig_Upsampler_generate(self->upsampler, self->inputs.source,
+        self->signal.audioSettings->blockSize, self->outputs.main, NULL);
+}
+
+void sig_dsp_Upsample_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_Upsample* self) {
+    if (self->upsampler != NULL) {
+        sig_Upsampler_destroy(allocator, self->upsampler);
+    }
+
+    sig_dsp_Signal_SingleMonoOutput_destroyAudioBlocks(allocator,
+        &self->outputs);
+    sig_dsp_Signal_destroy(allocator, self);
+}
+
+
+void sig_dsp_Downsample_init(struct sig_dsp_Downsample* self,
+    struct sig_SignalContext* context,
+    struct sig_SignalContext* oversampledContext) {
+    sig_dsp_Signal_init(self, context, *sig_dsp_Downsample_generate);
+    self->downsampler = NULL;
+    sig_CONNECT_TO_SILENCE(self, source, oversampledContext);
+}
+
+struct sig_dsp_Downsample* sig_dsp_Downsample_new(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context,
+    struct sig_SignalContext* oversampledContext,
+    const struct sig_OversamplingDesign* design,
+    struct sig_Status* status) {
+    const uint8_t factor = sig_dsp_oversamplingFactor(context,
+        oversampledContext);
+    if (factor == 0) {
+        sig_Status_reportResult(status, SIG_ERROR_INVALID_ARGUMENT);
+        return NULL;
+    }
+
+    struct sig_dsp_Downsample* self = sig_MALLOC(allocator,
+        struct sig_dsp_Downsample);
+    if (self == NULL) {
+        sig_Status_reportResult(status, SIG_ERROR_OUT_OF_MEMORY);
+        return NULL;
+    }
+
+    sig_dsp_Downsample_init(self, context, oversampledContext);
+    self->outputs.main = sig_AudioBlock_new(allocator,
+        context->audioSettings);
+    if (self->outputs.main == NULL) {
+        sig_dsp_Signal_destroy(allocator, self);
+        sig_Status_reportResult(status, SIG_ERROR_OUT_OF_MEMORY);
+        return NULL;
+    }
+
+    sig_fillWithSilence(self->outputs.main,
+        context->audioSettings->blockSize);
+    self->downsampler = sig_Downsampler_new(allocator, design, factor,
+        context->audioSettings->blockSize, status);
+    if (self->downsampler == NULL) {
+        sig_dsp_Downsample_destroy(allocator, self);
+        return NULL;
+    }
+
+    return self;
+}
+
+void sig_dsp_Downsample_generate(void* signal) {
+    struct sig_dsp_Downsample* self = (struct sig_dsp_Downsample*) signal;
+
+    sig_Downsampler_generate(self->downsampler, self->inputs.source,
+        self->signal.audioSettings->blockSize, self->outputs.main, NULL);
+}
+
+void sig_dsp_Downsample_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_Downsample* self) {
+    if (self->downsampler != NULL) {
+        sig_Downsampler_destroy(allocator, self->downsampler);
+    }
+
     sig_dsp_Signal_SingleMonoOutput_destroyAudioBlocks(allocator,
         &self->outputs);
     sig_dsp_Signal_destroy(allocator, self);
