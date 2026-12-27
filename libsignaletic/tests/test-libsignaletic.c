@@ -56,6 +56,13 @@ void test_sig_fastMod1f(void) {
     TEST_ASSERT_EQUAL_FLOAT(0.8f, sig_fastMod1f(1.8f));
 }
 
+void test_sig_fastMod1f_staysBelowOne(void) {
+    // Adding 1.0 to a tiny negative value would round up to 1.0.
+    float wrapped = sig_fastMod1f(-1.0e-9f);
+    TEST_ASSERT_TRUE(wrapped < 1.0f);
+    TEST_ASSERT_TRUE(wrapped >= 0.0f);
+}
+
 void test_sig_clamp(void) {
     // Value within range.
     TEST_ASSERT_EQUAL_FLOAT(0.5f, sig_clamp(0.5f, -1.0f, 1.0f));
@@ -484,6 +491,13 @@ void test_sig_AudioSettings_new(void) {
     sig_AudioSettings_destroy(&allocator, s);
 }
 
+void test_sig_MALLOC_acceptsAddressOfAllocator(void) {
+    struct sig_osc_Oscillator* oscillator = sig_MALLOC(&allocator,
+        struct sig_osc_Oscillator);
+    TEST_ASSERT_NOT_NULL(oscillator);
+    allocator.impl->free(&allocator, oscillator);
+}
+
 void test_sig_samplesToSeconds(void) {
     struct sig_AudioSettings* s = sig_AudioSettings_new(&allocator);
 
@@ -574,6 +588,59 @@ void test_sig_interpolate_linear_wrapsAtEnd(void) {
         sig_interpolate_linear(4.0f, samples, length));
 }
 
+void test_sig_osc_Oscillator_normalizedPhase(void) {
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, sig_osc_Oscillator_normalizedPhase(0));
+    TEST_ASSERT_EQUAL_FLOAT(0.25f,
+        sig_osc_Oscillator_normalizedPhase(0x40000000));
+    TEST_ASSERT_EQUAL_FLOAT(0.5f,
+        sig_osc_Oscillator_normalizedPhase(0x80000000));
+    TEST_ASSERT_EQUAL_FLOAT(0.75f,
+        sig_osc_Oscillator_normalizedPhase(0xC0000000));
+
+    // Converting all 32 bits of the largest value to a float would round up to
+    // 1.0.
+    float last = sig_osc_Oscillator_normalizedPhase(0xFFFFFFFF);
+    TEST_ASSERT_TRUE(last < 1.0f);
+    TEST_ASSERT_TRUE(last > 0.9999999f);
+}
+
+void test_sig_osc_Oscillator_phaseIncrement(void) {
+    TEST_ASSERT_EQUAL_UINT32(0, sig_osc_Oscillator_phaseIncrement(0.0f));
+    TEST_ASSERT_EQUAL_UINT32(0x40000000,
+        sig_osc_Oscillator_phaseIncrement(0.25f));
+    TEST_ASSERT_EQUAL_UINT32(0x00010000,
+        sig_osc_Oscillator_phaseIncrement(1.0f / 65536.0f));
+
+    // Backward movements work by overflowing the accumulator.
+    TEST_ASSERT_EQUAL_UINT32(0xC0000000,
+        sig_osc_Oscillator_phaseIncrement(-0.25f));
+    TEST_ASSERT_EQUAL_UINT32(0xFFFF0000,
+        sig_osc_Oscillator_phaseIncrement(-1.0f / 65536.0f));
+
+    // Whole cycles are ignored.
+    TEST_ASSERT_EQUAL_UINT32(0, sig_osc_Oscillator_phaseIncrement(3.0f));
+    TEST_ASSERT_EQUAL_UINT32(0x40000000,
+        sig_osc_Oscillator_phaseIncrement(1.25f));
+    TEST_ASSERT_EQUAL_UINT32(0xC0000000,
+        sig_osc_Oscillator_phaseIncrement(-2.25f));
+    TEST_ASSERT_EQUAL_UINT32(0x40000000,
+        sig_osc_Oscillator_phaseIncrement(1000000.25f));
+
+    // Half a cycle forward and half a cycle backward are the same.
+    TEST_ASSERT_EQUAL_UINT32(0x80000000,
+        sig_osc_Oscillator_phaseIncrement(0.5f));
+    TEST_ASSERT_EQUAL_UINT32(0x80000000,
+        sig_osc_Oscillator_phaseIncrement(-0.5f));
+    TEST_ASSERT_EQUAL_UINT32(0x80000000,
+        sig_osc_Oscillator_phaseIncrement(2.5f));
+
+    // Invalid values don't move the phase.
+    TEST_ASSERT_EQUAL_UINT32(0, sig_osc_Oscillator_phaseIncrement(NAN));
+    TEST_ASSERT_EQUAL_UINT32(0, sig_osc_Oscillator_phaseIncrement(INFINITY));
+    TEST_ASSERT_EQUAL_UINT32(0,
+        sig_osc_Oscillator_phaseIncrement(-INFINITY));
+}
+
 void test_sig_osc_Wavetable_negativePhaseStaysWithinTable(void) {
     // The table is the first four samples. The rest of the array
     // contains recognizable values that would be returned if the
@@ -589,10 +656,223 @@ void test_sig_osc_Wavetable_negativePhaseStaysWithinTable(void) {
     sig_osc_Wavetable_init(&osc, &table);
     float eoc = 0.0f;
 
-    // A phase just below zero, as produced by through-zero or negative
-    // phase modulation, wraps to the very end of the cycle.
+    // Phase modulation can produce a phase slightly below zero.
     TEST_ASSERT_FLOAT_WITHIN(0.0001f, 5.0f,
         sig_osc_Wavetable_generate(&osc, 0.0f, -1.0e-9f, 44100.0f, &eoc));
+}
+
+void test_sig_FFT_forward(void) {
+    size_t length = 64;
+    struct sig_FFT* fft = sig_FFT_new(&allocator, length, NULL);
+    float_array_ptr real = sig_samples_new(&allocator, length);
+    float_array_ptr imaginary = sig_samples_new(&allocator, length);
+    for (size_t n = 0; n < length; n++) {
+        float t = sig_TWOPI * (float) n / (float) length;
+        FLOAT_ARRAY(real)[n] = 0.1f + 0.5f * cosf(3.0f * t) +
+            0.25f * sinf(5.0f * t);
+        FLOAT_ARRAY(imaginary)[n] = 0.0f;
+    }
+
+    sig_FFT_forward(fft, real, imaginary);
+
+    // Component appears in their own bins, scaled by length. Cosine
+    // and sine are split between positive and negative frequencies.
+    float half = (float) length / 2.0f;
+    for (size_t k = 0; k < length; k++) {
+        float expectedReal = 0.0f;
+        float expectedImaginary = 0.0f;
+        if (k == 0) {
+            expectedReal = 0.1f * (float) length;
+        } else if (k == 3 || k == length - 3) {
+            expectedReal = 0.5f * half;
+        } else if (k == 5) {
+            expectedImaginary = -0.25f * half;
+        } else if (k == length - 5) {
+            expectedImaginary = 0.25f * half;
+        }
+        TEST_ASSERT_FLOAT_WITHIN(0.0001f, expectedReal,
+            FLOAT_ARRAY(real)[k]);
+        TEST_ASSERT_FLOAT_WITHIN(0.0001f, expectedImaginary,
+            FLOAT_ARRAY(imaginary)[k]);
+    }
+
+    sig_FFT_destroy(&allocator, fft);
+}
+
+void test_sig_FFT_forward_shortLengths(void) {
+    struct sig_Status status;
+    sig_Status_init(&status);
+
+    // The transform of one sample is the sample itself.
+    struct sig_FFT* one = sig_FFT_new(&allocator, 1, &status);
+    TEST_ASSERT_EQUAL(SIG_RESULT_SUCCESS, status.result);
+    float oneReal[1] = {3.0f};
+    float oneImaginary[1] = {-2.0f};
+    sig_FFT_forward(one, oneReal, oneImaginary);
+    TEST_ASSERT_EQUAL_FLOAT(3.0f, oneReal[0]);
+    TEST_ASSERT_EQUAL_FLOAT(-2.0f, oneImaginary[0]);
+    sig_FFT_destroy(&allocator, one);
+
+    // The transform of two samples is their sum and their difference.
+    sig_Status_reset(&status);
+    struct sig_FFT* two = sig_FFT_new(&allocator, 2, &status);
+    TEST_ASSERT_EQUAL(SIG_RESULT_SUCCESS, status.result);
+    float twoReal[2] = {3.0f, 1.0f};
+    float twoImaginary[2] = {0.5f, -0.25f};
+    sig_FFT_forward(two, twoReal, twoImaginary);
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 4.0f, twoReal[0]);
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.25f, twoImaginary[0]);
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 2.0f, twoReal[1]);
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.75f, twoImaginary[1]);
+    sig_FFT_destroy(&allocator, two);
+}
+
+void test_sig_FFT_inverse(void) {
+    size_t length = 64;
+    struct sig_FFT* fft = sig_FFT_new(&allocator, length, NULL);
+    float_array_ptr real = sig_samples_new(&allocator, length);
+    float_array_ptr imaginary = sig_samples_new(&allocator, length);
+    sig_fillWithSilence(real, length);
+    sig_fillWithSilence(imaginary, length);
+
+    // A single bin becomes a complex exponential at its frequency.
+    FLOAT_ARRAY(real)[2] = 1.0f;
+    sig_FFT_inverse(fft, real, imaginary);
+    for (size_t n = 0; n < length; n++) {
+        float t = sig_TWOPI * 2.0f * (float) n / (float) length;
+        TEST_ASSERT_FLOAT_WITHIN(0.0001f, cosf(t), FLOAT_ARRAY(real)[n]);
+        TEST_ASSERT_FLOAT_WITHIN(0.0001f, sinf(t),
+            FLOAT_ARRAY(imaginary)[n]);
+    }
+
+    // Transforming forward and then back multiplies the signal by the length.
+    for (size_t n = 0; n < length; n++) {
+        FLOAT_ARRAY(real)[n] = sinf((float) n * 0.37f) + 0.2f;
+        FLOAT_ARRAY(imaginary)[n] = 0.0f;
+    }
+    sig_FFT_forward(fft, real, imaginary);
+    sig_FFT_inverse(fft, real, imaginary);
+    for (size_t n = 0; n < length; n++) {
+        TEST_ASSERT_FLOAT_WITHIN(0.001f,
+            (sinf((float) n * 0.37f) + 0.2f) * (float) length,
+            FLOAT_ARRAY(real)[n]);
+        TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.0f, FLOAT_ARRAY(imaginary)[n]);
+    }
+
+    sig_FFT_destroy(&allocator, fft);
+}
+
+// Calculates one bin of an unscaled Fourier transform, slowly but accurately. A
+// direction of -1.0 is the forward transform, and 1.0 is the inverse.
+void directTransformBin(const float* real, const float* imaginary,
+    size_t length, size_t bin, double direction, double* binReal,
+    double* binImaginary) {
+    const double twoPi = 6.283185307179586;
+    double sumReal = 0.0;
+    double sumImaginary = 0.0;
+    for (size_t n = 0; n < length; n++) {
+        // The angle repeats every length samples. Wrapping it keeps it
+        // accurate.
+        double angle = direction * twoPi *
+            (double) ((bin * n) % length) / (double) length;
+        double c = cos(angle);
+        double s = sin(angle);
+        sumReal += (double) real[n] * c - (double) imaginary[n] * s;
+        sumImaginary += (double) real[n] * s + (double) imaginary[n] * c;
+    }
+    *binReal = sumReal;
+    *binImaginary = sumImaginary;
+}
+
+void test_sig_FFT_matchesDirectTransform(void) {
+    size_t lengths[4] = {2, 8, 64, 1024};
+    double directions[2] = {-1.0, 1.0};
+
+    for (size_t i = 0; i < 4; i++) {
+        size_t length = lengths[i];
+        struct sig_FFT* fft = sig_FFT_new(&allocator, length, NULL);
+        float_array_ptr input = sig_samples_new(&allocator, length * 2);
+        float_array_ptr output = sig_samples_new(&allocator, length * 2);
+        float* inputReal = FLOAT_ARRAY(input);
+        float* inputImaginary = inputReal + length;
+        float* outputReal = FLOAT_ARRAY(output);
+        float* outputImaginary = outputReal + length;
+
+        for (size_t d = 0; d < 2; d++) {
+            for (size_t n = 0; n < length; n++) {
+                inputReal[n] = sinf((float) n * 0.37f) + 0.2f;
+                inputImaginary[n] = 0.5f * cosf((float) n * 1.13f) - 0.1f;
+                outputReal[n] = inputReal[n];
+                outputImaginary[n] = inputImaginary[n];
+            }
+
+            if (directions[d] < 0.0) {
+                sig_FFT_forward(fft, outputReal, outputImaginary);
+            } else {
+                sig_FFT_inverse(fft, outputReal, outputImaginary);
+            }
+
+            double largest = 0.0;
+            double largestError = 0.0;
+            for (size_t k = 0; k < length; k++) {
+                double expectedReal;
+                double expectedImaginary;
+                directTransformBin(inputReal, inputImaginary, length, k,
+                    directions[d], &expectedReal, &expectedImaginary);
+                double magnitude = hypot(expectedReal, expectedImaginary);
+                double error = hypot((double) outputReal[k] - expectedReal,
+                    (double) outputImaginary[k] - expectedImaginary);
+                largest = magnitude > largest ? magnitude : largest;
+                largestError = error > largestError ? error : largestError;
+            }
+            TEST_ASSERT_TRUE(largest > 0.0);
+            TEST_ASSERT_TRUE_MESSAGE(largestError <= 1.0e-4 * largest,
+                "the transform differs from the direct sum");
+        }
+
+        sig_FFT_destroy(&allocator, fft);
+    }
+}
+
+void test_sig_FFT_rejectsInvalidLengths(void) {
+    size_t invalidLengths[4] = {0, 3, 6, 1000};
+    float cosines[500];
+    float sines[500];
+
+    for (size_t i = 0; i < 4; i++) {
+        size_t length = invalidLengths[i];
+        struct sig_Status status;
+        sig_Status_init(&status);
+
+        TEST_ASSERT_NULL(sig_FFT_new(&allocator, length, &status));
+        TEST_ASSERT_EQUAL(SIG_ERROR_INVALID_ARGUMENT, status.result);
+
+        struct sig_FFT fft;
+        sig_Status_reset(&status);
+        sig_FFT_init(&fft, length, cosines, sines, &status);
+        TEST_ASSERT_EQUAL(SIG_ERROR_INVALID_ARGUMENT, status.result);
+
+        // A rejected FFT doesn't change its arrays.
+        float real[8];
+        float imaginary[8];
+        for (size_t n = 0; n < 8; n++) {
+            real[n] = (float) n + 1.0f;
+            imaginary[n] = -(float) n;
+        }
+        sig_FFT_forward(&fft, real, imaginary);
+        sig_FFT_inverse(&fft, real, imaginary);
+        for (size_t n = 0; n < 8; n++) {
+            TEST_ASSERT_EQUAL_FLOAT((float) n + 1.0f, real[n]);
+            TEST_ASSERT_EQUAL_FLOAT(-(float) n, imaginary[n]);
+        }
+    }
+
+    // A power of two is accepted.
+    struct sig_Status status;
+    sig_Status_init(&status);
+    struct sig_FFT fft;
+    sig_FFT_init(&fft, 8, cosines, sines, &status);
+    TEST_ASSERT_EQUAL(SIG_RESULT_SUCCESS, status.result);
 }
 
 void test_sig_waveform_harmonicGain(void) {
@@ -644,14 +924,16 @@ void test_sig_waveform_harmonicTaper(void) {
             sig_waveform_harmonicTaper(sig_HarmonicTaper_NONE, k, 3));
     }
 
-    // Lanczos sigma factors fall smoothly towards zero
-    // just beyond the highest harmonic.
-    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.9003163f,
+    // The Lanczos taper reduces higher harmonics more. The fundamental always
+    // keeps its full gain.
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 1.0f,
         sig_waveform_harmonicTaper(sig_HarmonicTaper_LANCZOS, 1, 3));
-    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.6366198f,
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.7071068f,
         sig_waveform_harmonicTaper(sig_HarmonicTaper_LANCZOS, 2, 3));
-    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.3001054f,
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.3333333f,
         sig_waveform_harmonicTaper(sig_HarmonicTaper_LANCZOS, 3, 3));
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 1.0f,
+        sig_waveform_harmonicTaper(sig_HarmonicTaper_LANCZOS, 1, 1));
 }
 
 void test_sig_STANDARD_WAVEFORMS(void) {
@@ -686,6 +968,82 @@ void test_sig_STANDARD_WAVEFORMS(void) {
     }
 }
 
+void test_sig_waveform_sinePhaseTriangle(void) {
+    // Like a sine, the triangle starts at zero and peaks a quarter of the way
+    // through the cycle.
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f,
+        sig_waveform_sinePhaseTriangle(0.0f));
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.5f,
+        sig_waveform_sinePhaseTriangle(sig_PI / 4.0f));
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 1.0f,
+        sig_waveform_sinePhaseTriangle(sig_PI / 2.0f));
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f,
+        sig_waveform_sinePhaseTriangle(sig_PI));
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, -1.0f,
+        sig_waveform_sinePhaseTriangle(sig_PI * 1.5f));
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, -0.5f,
+        sig_waveform_sinePhaseTriangle(sig_PI * 1.75f));
+}
+
+void test_sig_waveform_sinePhaseSaw(void) {
+    // Like a sine, the saw starts at zero and rises. It peaks halfway through
+    // the cycle, then drops to its lowest value and rises back to zero.
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, sig_waveform_sinePhaseSaw(0.0f));
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.5f,
+        sig_waveform_sinePhaseSaw(sig_PI / 2.0f));
+    TEST_ASSERT_FLOAT_WITHIN(0.001f, 1.0f,
+        sig_waveform_sinePhaseSaw(sig_PI - 0.001f));
+    TEST_ASSERT_FLOAT_WITHIN(0.001f, -1.0f,
+        sig_waveform_sinePhaseSaw(sig_PI + 0.001f));
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, -0.5f,
+        sig_waveform_sinePhaseSaw(sig_PI * 1.5f));
+}
+
+void test_sig_waveform_sinePhaseHarmonicGain(void) {
+    // The triangle has only odd harmonics. They fall by 1/k^2 and alternate in
+    // sign.
+    TEST_ASSERT_EQUAL_FLOAT(8.0f / (sig_PI * sig_PI),
+        sig_waveform_sinePhaseTriangleHarmonicGain(1));
+    TEST_ASSERT_EQUAL_FLOAT(0.0f,
+        sig_waveform_sinePhaseTriangleHarmonicGain(2));
+    TEST_ASSERT_EQUAL_FLOAT(-8.0f / (9.0f * sig_PI * sig_PI),
+        sig_waveform_sinePhaseTriangleHarmonicGain(3));
+    TEST_ASSERT_EQUAL_FLOAT(8.0f / (25.0f * sig_PI * sig_PI),
+        sig_waveform_sinePhaseTriangleHarmonicGain(5));
+
+    // The saw has every harmonic. They fall by 1/k and alternate in sign.
+    TEST_ASSERT_EQUAL_FLOAT(2.0f / sig_PI,
+        sig_waveform_sinePhaseSawHarmonicGain(1));
+    TEST_ASSERT_EQUAL_FLOAT(-1.0f / sig_PI,
+        sig_waveform_sinePhaseSawHarmonicGain(2));
+    TEST_ASSERT_EQUAL_FLOAT(2.0f / (3.0f * sig_PI),
+        sig_waveform_sinePhaseSawHarmonicGain(3));
+}
+
+void test_sig_SINE_PHASE_WAVEFORMS(void) {
+    size_t numSamples = 4096;
+
+    // The fundamental of each waveforms should be in phase with a sine.
+    // It does not have a cosine component, and the sine component is positive.
+    for (size_t i = 0; i < sig_StandardWaveform_COUNT; i++) {
+        const struct sig_WaveformShape* shape = &sig_SINE_PHASE_WAVEFORMS[i];
+        double sineComponent = 0.0;
+        double cosineComponent = 0.0;
+        for (size_t n = 0; n < numSamples; n++) {
+            float phase = sig_TWOPI * (float) n / (float) numSamples;
+            float sample = shape->generate(phase);
+            sineComponent += sample * sinf(phase);
+            cosineComponent += sample * cosf(phase);
+        }
+
+        TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f,
+            (float) (2.0 * cosineComponent / (double) numSamples));
+        TEST_ASSERT_TRUE(sineComponent > 0.0);
+        TEST_ASSERT_TRUE(shape->harmonic(1) > 0.0f);
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, shape->harmonicPhase);
+    }
+}
+
 struct sig_Buffer* newSineTable(size_t length) {
     struct sig_Buffer* sineTable = sig_Buffer_new(&allocator, length);
     sig_Buffer_fillWithWaveform(sineTable, sig_waveform_sine,
@@ -700,14 +1058,18 @@ bool isNearDiscontinuity(float phase) {
         fabsf(phase - 0.5f) < distance;
 }
 
-void test_sig_Buffer_fillWithHarmonics_matchesWaveforms(void) {
+// Fills a table with each shape's harmonics, checking that it matches the
+// shape's naive waveform.
+void testAssertHarmonicsMatchWaveforms(const struct sig_WaveformShape* shapes,
+    size_t numShapes) {
     size_t length = 4096;
-    struct sig_Buffer* sineTable = newSineTable(length);
+    struct sig_FFT* fft = sig_FFT_new(&allocator, length, NULL);
+    float_array_ptr imaginary = sig_samples_new(&allocator, length);
     struct sig_Buffer* table = sig_Buffer_new(&allocator, length);
 
-    for (size_t waveform = 0; waveform < sig_StandardWaveform_COUNT; waveform++) {
-        sig_Buffer_fillWithHarmonics(table, sineTable,
-            &sig_STANDARD_WAVEFORMS[waveform], 500, sig_HarmonicTaper_NONE);
+    for (size_t waveform = 0; waveform < numShapes; waveform++) {
+        sig_Buffer_fillWithHarmonics(table, fft, imaginary, &shapes[waveform],
+            500, sig_HarmonicTaper_NONE);
 
         // Away from discontinuities, where band-limited waveforms ring,
         // the table should match the naive waveform.
@@ -717,15 +1079,49 @@ void test_sig_Buffer_fillWithHarmonics_matchesWaveforms(void) {
                 continue;
             }
 
-            float expected = sig_STANDARD_WAVEFORMS[waveform].generate(
-                phase * sig_TWOPI);
+            float expected = shapes[waveform].generate(phase * sig_TWOPI);
             TEST_ASSERT_FLOAT_WITHIN(0.01f, expected,
                 FLOAT_ARRAY(table->samples)[i]);
         }
     }
 
     sig_Buffer_destroy(&allocator, table);
-    sig_Buffer_destroy(&allocator, sineTable);
+    allocator.impl->free(&allocator, imaginary);
+    sig_FFT_destroy(&allocator, fft);
+}
+
+void test_sig_Buffer_fillWithHarmonics_matchesWaveforms(void) {
+    testAssertHarmonicsMatchWaveforms(sig_STANDARD_WAVEFORMS,
+        sig_StandardWaveform_COUNT);
+}
+
+void test_sig_Buffer_fillWithHarmonics_matchesSinePhaseWaveforms(void) {
+    testAssertHarmonicsMatchWaveforms(sig_SINE_PHASE_WAVEFORMS,
+        sig_StandardWaveform_COUNT);
+}
+
+void test_sig_Buffer_fillWithHarmonics_limitsHarmonics(void) {
+    size_t length = 64;
+    struct sig_FFT* fft = sig_FFT_new(&allocator, length, NULL);
+    float_array_ptr imaginary = sig_samples_new(&allocator, length);
+    struct sig_Buffer* limited = sig_Buffer_new(&allocator, length);
+    struct sig_Buffer* expected = sig_Buffer_new(&allocator, length);
+    const struct sig_WaveformShape* saw =
+        &sig_STANDARD_WAVEFORMS[sig_StandardWaveform_SAW];
+
+    // A 64-sample table can contain up to 31 harmonics without aliasing.
+    sig_Buffer_fillWithHarmonics(expected, fft, imaginary, saw, 31,
+        sig_HarmonicTaper_LANCZOS);
+    sig_Buffer_fillWithHarmonics(limited, fft, imaginary, saw, 1000,
+        sig_HarmonicTaper_LANCZOS);
+
+    TEST_ASSERT_EQUAL_FLOAT_ARRAY(FLOAT_ARRAY(expected->samples),
+        FLOAT_ARRAY(limited->samples), length);
+
+    sig_Buffer_destroy(&allocator, limited);
+    sig_Buffer_destroy(&allocator, expected);
+    allocator.impl->free(&allocator, imaginary);
+    sig_FFT_destroy(&allocator, fft);
 }
 
 float maxSample(float* samples, size_t length) {
@@ -741,24 +1137,26 @@ float maxSample(float* samples, size_t length) {
 
 void test_sig_Buffer_fillWithHarmonics_lanczosLimitsOvershoot(void) {
     size_t length = 4096;
-    struct sig_Buffer* sineTable = newSineTable(length);
+    struct sig_FFT* fft = sig_FFT_new(&allocator, length, NULL);
+    float_array_ptr imaginary = sig_samples_new(&allocator, length);
     struct sig_Buffer* table = sig_Buffer_new(&allocator, length);
 
     // Without a taper, a square overshoots each jump of 2.0
     // by about 9%, peaking near 1.18.
-    sig_Buffer_fillWithHarmonics(table, sineTable,
+    sig_Buffer_fillWithHarmonics(table, fft, imaginary,
         &sig_STANDARD_WAVEFORMS[sig_StandardWaveform_SQUARE], 64,
         sig_HarmonicTaper_NONE);
     TEST_ASSERT_TRUE(maxSample(table->samples, length) > 1.15f);
 
     // Lanczos sigma factors reduce the overshoot to about 1.2%.
-    sig_Buffer_fillWithHarmonics(table, sineTable,
+    sig_Buffer_fillWithHarmonics(table, fft, imaginary,
         &sig_STANDARD_WAVEFORMS[sig_StandardWaveform_SQUARE], 64,
         sig_HarmonicTaper_LANCZOS);
     TEST_ASSERT_TRUE(maxSample(table->samples, length) < 1.03f);
 
     sig_Buffer_destroy(&allocator, table);
-    sig_Buffer_destroy(&allocator, sineTable);
+    allocator.impl->free(&allocator, imaginary);
+    sig_FFT_destroy(&allocator, fft);
 }
 
 // Measures the amplitude of one harmonic of a single-cycle table
@@ -781,7 +1179,8 @@ double harmonicAmplitude(float* samples, size_t length, size_t harmonic) {
 void test_sig_Buffer_fillWithHarmonics_isBandlimited(void) {
     size_t length = 4096;
     size_t numHarmonics = 20;
-    struct sig_Buffer* sineTable = newSineTable(length);
+    struct sig_FFT* fft = sig_FFT_new(&allocator, length, NULL);
+    float_array_ptr imaginary = sig_samples_new(&allocator, length);
     struct sig_Buffer* table = sig_Buffer_new(&allocator, length);
     enum sig_HarmonicTaper tapers[2] = {
         sig_HarmonicTaper_NONE,
@@ -789,7 +1188,7 @@ void test_sig_Buffer_fillWithHarmonics_isBandlimited(void) {
     };
 
     for (size_t i = 0; i < 2; i++) {
-        sig_Buffer_fillWithHarmonics(table, sineTable,
+        sig_Buffer_fillWithHarmonics(table, fft, imaginary,
             &sig_STANDARD_WAVEFORMS[sig_StandardWaveform_SAW], numHarmonics,
             tapers[i]);
 
@@ -808,7 +1207,8 @@ void test_sig_Buffer_fillWithHarmonics_isBandlimited(void) {
     }
 
     sig_Buffer_destroy(&allocator, table);
-    sig_Buffer_destroy(&allocator, sineTable);
+    allocator.impl->free(&allocator, imaginary);
+    sig_FFT_destroy(&allocator, fft);
 }
 
 // Creates a bank whose tables each contain a single value,
@@ -855,6 +1255,24 @@ void test_sig_WavetableBank_readLinearAtPhase_wrapsTableIndex(void) {
         sig_WavetableBank_readLinearAtPhase(bank, -1.0e-9f, phase));
 
     sig_WavetableBank_destroy(&allocator, bank);
+}
+
+void test_sig_WavetableBank_init(void) {
+    // The caller allocates the tables.
+    float ones[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    float threes[4] = {3.0f, 3.0f, 3.0f, 3.0f};
+    struct sig_Buffer first = {.length = 4, .samples = ones};
+    struct sig_Buffer second = {.length = 4, .samples = threes};
+    struct sig_Buffer* waves[2] = {&first, &second};
+    struct sig_WavetableBank bank;
+    sig_WavetableBank_init(&bank, waves, 2);
+
+    TEST_ASSERT_EQUAL_FLOAT(1.0f,
+        sig_WavetableBank_readLinearAtPhase(&bank, 0.0f, 0.25f));
+    TEST_ASSERT_EQUAL_FLOAT(2.0f,
+        sig_WavetableBank_readLinearAtPhase(&bank, 0.5f, 0.25f));
+    TEST_ASSERT_EQUAL_FLOAT(3.0f,
+        sig_WavetableBank_readLinearAtPhase(&bank, 1.0f, 0.25f));
 }
 
 void test_sig_osc_WavetableBank_tableIndexIsCyclic(void) {
@@ -915,7 +1333,7 @@ struct sig_AdditiveWavetableBank* newStandardWavetableBank(size_t numLevels,
     enum sig_HarmonicTaper taper) {
     return sig_AdditiveWavetableBank_new(&allocator, sig_STANDARD_WAVEFORMS,
         sig_StandardWaveform_COUNT, numLevels, tableLength, lowestFrequency,
-        maxHarmonicFrequency, taper);
+        maxHarmonicFrequency, taper, NULL);
 }
 
 void test_sig_AdditiveWavetableBank_harmonicsStayBelowMax(void) {
@@ -953,6 +1371,29 @@ void test_sig_AdditiveWavetableBank_harmonicsStayBelowMax(void) {
     sig_AdditiveWavetableBank_destroy(&allocator, bank);
 }
 
+void test_sig_AdditiveWavetableBank_rejectsInvalidTableLength(void) {
+    struct sig_Status status;
+    sig_Status_init(&status);
+
+    struct sig_AdditiveWavetableBank* bank = sig_AdditiveWavetableBank_new(
+        &allocator, sig_STANDARD_WAVEFORMS, sig_StandardWaveform_COUNT, 4,
+        1000, 20.0f, 2000.0f, sig_HarmonicTaper_NONE, &status);
+
+    TEST_ASSERT_NULL(bank);
+    TEST_ASSERT_EQUAL(SIG_ERROR_INVALID_ARGUMENT, status.result);
+
+    // A power of two is accepted.
+    sig_Status_reset(&status);
+    bank = sig_AdditiveWavetableBank_new(&allocator, sig_STANDARD_WAVEFORMS,
+        sig_StandardWaveform_COUNT, 4, 1024, 20.0f, 2000.0f,
+        sig_HarmonicTaper_NONE, &status);
+
+    TEST_ASSERT_NOT_NULL(bank);
+    TEST_ASSERT_EQUAL(SIG_RESULT_SUCCESS, status.result);
+
+    sig_AdditiveWavetableBank_destroy(&allocator, bank);
+}
+
 // A custom shape that contains only its second harmonic.
 float secondHarmonicGenerate(float phase) {
     return sinf(2.0f * phase);
@@ -960,6 +1401,59 @@ float secondHarmonicGenerate(float phase) {
 
 float secondHarmonicGain(size_t harmonic) {
     return harmonic == 2 ? 1.0f : 0.0f;
+}
+
+void test_sig_AdditiveWavetableBank_init(void) {
+    // The tables should be the same as the ones generated by
+    // sig_AdditiveWavetableBank_new().
+    enum { NUM_LEVELS = 2, NUM_SHAPES = sig_StandardWaveform_COUNT,
+        TABLE_LENGTH = 64 };
+    static float samples[NUM_LEVELS][NUM_SHAPES][TABLE_LENGTH];
+    struct sig_Buffer buffers[NUM_LEVELS][NUM_SHAPES];
+    struct sig_Buffer* waves[NUM_LEVELS][NUM_SHAPES];
+    struct sig_WavetableBank banks[NUM_LEVELS];
+    struct sig_WavetableBank* levels[NUM_LEVELS];
+    for (size_t level = 0; level < NUM_LEVELS; level++) {
+        for (size_t shape = 0; shape < NUM_SHAPES; shape++) {
+            buffers[level][shape].length = TABLE_LENGTH;
+            buffers[level][shape].samples = samples[level][shape];
+            waves[level][shape] = &buffers[level][shape];
+        }
+        sig_WavetableBank_init(&banks[level], waves[level], NUM_SHAPES);
+        levels[level] = &banks[level];
+    }
+
+    struct sig_Status status;
+    sig_Status_init(&status);
+    float cosines[TABLE_LENGTH / 2];
+    float sines[TABLE_LENGTH / 2];
+    float imaginary[TABLE_LENGTH];
+    struct sig_FFT fft;
+    sig_FFT_init(&fft, TABLE_LENGTH, cosines, sines, &status);
+
+    struct sig_AdditiveWavetableBank bank;
+    sig_AdditiveWavetableBank_init(&bank, sig_STANDARD_WAVEFORMS, NUM_SHAPES,
+        levels, NUM_LEVELS, TABLE_LENGTH, 100.0f, 2000.0f,
+        sig_HarmonicTaper_LANCZOS, &fft, imaginary, &status);
+    TEST_ASSERT_EQUAL(SIG_RESULT_SUCCESS, status.result);
+
+    struct sig_AdditiveWavetableBank* expected = newStandardWavetableBank(
+        NUM_LEVELS, TABLE_LENGTH, 100.0f, 2000.0f, sig_HarmonicTaper_LANCZOS);
+    for (size_t level = 0; level < NUM_LEVELS; level++) {
+        for (size_t shape = 0; shape < NUM_SHAPES; shape++) {
+            TEST_ASSERT_EQUAL_FLOAT_ARRAY(
+                FLOAT_ARRAY(expected->levels[level]->waves[shape]->samples),
+                samples[level][shape], TABLE_LENGTH);
+        }
+    }
+    sig_AdditiveWavetableBank_destroy(&allocator, expected);
+
+    // The table length must be a power of two.
+    sig_Status_reset(&status);
+    sig_AdditiveWavetableBank_init(&bank, sig_STANDARD_WAVEFORMS, NUM_SHAPES,
+        levels, NUM_LEVELS, 63, 100.0f, 2000.0f, sig_HarmonicTaper_LANCZOS,
+        &fft, imaginary, &status);
+    TEST_ASSERT_EQUAL(SIG_ERROR_INVALID_ARGUMENT, status.result);
 }
 
 void test_sig_AdditiveWavetableBank_customShapes(void) {
@@ -975,7 +1469,7 @@ void test_sig_AdditiveWavetableBank_customShapes(void) {
     };
     struct sig_AdditiveWavetableBank* bank = sig_AdditiveWavetableBank_new(
         &allocator, shapes, 2, numLevels, tableLength, 20.0f, 2000.0f,
-        sig_HarmonicTaper_NONE);
+        sig_HarmonicTaper_NONE, NULL);
 
     // Each level contains one table for each shape.
     for (size_t level = 0; level < numLevels; level++) {
@@ -1019,11 +1513,16 @@ void test_sig_AdditiveWavetableBank_tapersEachLevel(void) {
         untapered->levels[0]->waves[sig_StandardWaveform_SQUARE]->samples,
         tableLength) > 1.15f);
 
-    // Every tapered level limits it.
+    // Tapering reduces the overshoot. Levels with only a few harmonics are
+    // mostly the fundamental, which peaks at 4/pi.
     for (size_t level = 0; level < numLevels; level++) {
-        TEST_ASSERT_TRUE(maxSample(
+        float peak = maxSample(
             tapered->levels[level]->waves[sig_StandardWaveform_SQUARE]->samples,
-            tableLength) < 1.03f);
+            tableLength);
+        if (sig_AdditiveWavetableBank_numHarmonics(tapered, level) >= 20) {
+            TEST_ASSERT_TRUE(peak < 1.03f);
+        }
+        TEST_ASSERT_TRUE(peak <= 4.0f / sig_PI + 0.001f);
     }
 
     sig_AdditiveWavetableBank_destroy(&allocator, tapered);
@@ -1673,7 +2172,7 @@ void test_sig_dsp_SineOscillator_accumulatesPhase(void) {
     TEST_ASSERT_FLOAT_WITHIN_MESSAGE(
         0.000001,
         phaseStep * 48.0,
-        sine->state.phaseAccumulator,
+        sig_osc_Oscillator_normalizedPhase(sine->state.phaseAccumulator),
         "The phase accumulator should have been incremented for each sample in the block."
     );
 
@@ -1681,7 +2180,7 @@ void test_sig_dsp_SineOscillator_accumulatesPhase(void) {
     TEST_ASSERT_FLOAT_WITHIN_MESSAGE(
         0.000001,
         phaseStep * 96.0,
-        sine->state.phaseAccumulator,
+        sig_osc_Oscillator_normalizedPhase(sine->state.phaseAccumulator),
         "The phase accumulator should have continued to be incremented when generating a second block."
     );
 
@@ -1698,9 +2197,11 @@ void test_sig_dsp_SineOscillator_phaseWrapsAt2PI(void) {
     sine->signal.generate(sine);
     sine->signal.generate(sine);
 
-    TEST_ASSERT_TRUE_MESSAGE(
-        sine->state.phaseAccumulator <= 1.0 &&
-        sine->state.phaseAccumulator >= 0.0,
+    // Three blocks of 48 samples at 440 Hz and 48 kHz are 1.32 cycles.
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(
+        0.000001,
+        0.32,
+        sig_osc_Oscillator_normalizedPhase(sine->state.phaseAccumulator),
         "The phase accumulator should wrap around when it is greater than 1.0 (i.e. a normalized equivalent to 2*PI)."
     );
 
@@ -2600,19 +3101,21 @@ void test_sig_dsp_SVF_highResonanceIsStable(void) {
 
     generateSVF(&sine->signal, svf, 4000);
 
-    // Near maximum resonance the filter's outputs remain bounded.
+    // The filter should be stable near maximum resonance. Its gain at the
+    // centre frequency is 50 for the low, band, and high outputs, and 100 for
+    // the peak output.
     testAssertBufferValuesInRange(svf->outputs.low,
-        audioSettings->blockSize, -100.0f, 100.0f);
+        audioSettings->blockSize, -110.0f, 110.0f);
     testAssertBufferValuesInRange(svf->outputs.band,
-        audioSettings->blockSize, -100.0f, 100.0f);
+        audioSettings->blockSize, -110.0f, 110.0f);
     testAssertBufferValuesInRange(svf->outputs.high,
-        audioSettings->blockSize, -100.0f, 100.0f);
+        audioSettings->blockSize, -110.0f, 110.0f);
     testAssertBufferValuesInRange(svf->outputs.notch,
-        audioSettings->blockSize, -100.0f, 100.0f);
+        audioSettings->blockSize, -110.0f, 110.0f);
     testAssertBufferValuesInRange(svf->outputs.peak,
-        audioSettings->blockSize, -100.0f, 100.0f);
+        audioSettings->blockSize, -110.0f, 110.0f);
     testAssertBufferValuesInRange(svf->outputs.all,
-        audioSettings->blockSize, -100.0f, 100.0f);
+        audioSettings->blockSize, -110.0f, 110.0f);
 }
 
 void test_sig_dsp_SVF_maxResonanceIsStable(void) {
@@ -2730,6 +3233,1200 @@ void test_sig_dsp_Ladder_outputs(void) {
         audioSettings->blockSize);
     testAssertBufferNotSilent(&allocator, ladder->outputs.fourPole,
         audioSettings->blockSize);
+}
+
+// The distance between two phases, wrapping around at 1.0.
+float phaseDistance(float a, float b) {
+    float difference = fabsf(a - b);
+    return difference > 0.5f ? 1.0f - difference : difference;
+}
+
+// Advances a phase accumulator by one sample, and returns its normalized phase.
+float advancePhase(uint32_t* phaseAccumulator, float frequency,
+    float sampleRate) {
+    sig_osc_Oscillator_accumulatePhase(phaseAccumulator, frequency,
+        sampleRate);
+
+    return sig_osc_Oscillator_normalizedPhase(*phaseAccumulator);
+}
+
+// Checks that a ratio phasor stays locked to a reference phase that runs at the
+// specified frequency.
+void testAssertRatioPhasorLocks(float numerator, float denominator,
+    float octaves, float frequency, size_t numSamples) {
+    float sampleRate = 48000.0f;
+    float reference = 0.0f;
+    uint32_t referenceAccumulator = 0;
+    double referenceCycles = 0.0;
+    double ratio = (double) numerator / (double) denominator *
+        pow(2.0, (double) octaves);
+    struct sig_osc_RatioPhasor phasor;
+    sig_osc_RatioPhasor_init(&phasor);
+
+    for (size_t i = 0; i < numSamples; i++) {
+        float phase = sig_osc_RatioPhasor_generate(&phasor, reference,
+            numerator, denominator, octaves);
+        double cycles = ratio * (referenceCycles + reference);
+        float expected = (float) (cycles - floor(cycles));
+        TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f,
+            phaseDistance(expected, phase));
+
+        float previous = reference;
+        reference = advancePhase(&referenceAccumulator, frequency,
+            sampleRate);
+        if (reference < previous) {
+            referenceCycles += 1.0;
+        }
+    }
+}
+
+void test_sig_osc_RatioPhasor_locksToWholeRatio(void) {
+    // The phasor completes three cycles for each cycle of the reference.
+    testAssertRatioPhasorLocks(3.0f, 1.0f, 0.0f, 100.0f, 48000);
+}
+
+void test_sig_osc_RatioPhasor_locksAcrossReferenceCycles(void) {
+    // At 2:3, the phasor completes two cycles for every three of the reference.
+    testAssertRatioPhasorLocks(2.0f, 3.0f, 0.0f, 100.0f, 48000);
+    testAssertRatioPhasorLocks(7.0f, 2.0f, 0.0f, 100.0f, 48000);
+    testAssertRatioPhasorLocks(1.0f, 11.0f, 0.0f, 100.0f, 48000);
+}
+
+void test_sig_osc_RatioPhasor_locksWhenTransposedByOctaves(void) {
+    // Transposing by whole octaves keeps the phasor locked.
+    testAssertRatioPhasorLocks(2.0f, 3.0f, 1.0f, 100.0f, 48000);
+    testAssertRatioPhasorLocks(3.0f, 1.0f, -2.0f, 100.0f, 48000);
+    testAssertRatioPhasorLocks(1.0f, 11.0f, -1.0f, 100.0f, 48000);
+}
+
+void test_sig_osc_RatioPhasor_followReference(void) {
+    struct sig_osc_RatioPhasor phasor;
+    sig_osc_RatioPhasor_init(&phasor);
+
+    // Forward, starting from 0.0.
+    TEST_ASSERT_FLOAT_WITHIN(0.000001f, 0.4f,
+        sig_osc_RatioPhasor_followReference(&phasor, 0.4f));
+    TEST_ASSERT_FLOAT_WITHIN(0.000001f, 0.4f,
+        sig_osc_RatioPhasor_followReference(&phasor, 0.8f));
+
+    // Forward, into the next cycle.
+    TEST_ASSERT_FLOAT_WITHIN(0.000001f, 0.3f,
+        sig_osc_RatioPhasor_followReference(&phasor, 0.1f));
+
+    // Backward, into the previous cycle.
+    TEST_ASSERT_FLOAT_WITHIN(0.000001f, -0.2f,
+        sig_osc_RatioPhasor_followReference(&phasor, 0.9f));
+
+    // Not moving.
+    TEST_ASSERT_EQUAL_FLOAT(0.0f,
+        sig_osc_RatioPhasor_followReference(&phasor, 0.9f));
+}
+
+void test_sig_osc_RatioPhasor_glidesAfterRatioChange(void) {
+    float sampleRate = 48000.0f;
+    float frequency = 100.0f;
+    float reference = 0.0f;
+    uint32_t referenceAccumulator = 0;
+    double referenceCycles = 0.0;
+    struct sig_osc_RatioPhasor phasor;
+    sig_osc_RatioPhasor_init(&phasor);
+    sig_osc_RatioPhasor_calculateCoefficient(&phasor, 0.05f, sampleRate);
+
+    // Switch from 1:1 to 2:1 a quarter of the way through a reference cycle.
+    float previousPhase = 0.0f;
+    size_t switchSample = 120;
+    size_t glideSamples = 2400;
+    size_t halfwaySample = switchSample + glideSamples / 2;
+    size_t settledSample = switchSample + glideSamples;
+    for (size_t i = 0; i <= settledSample; i++) {
+        float numerator = i < switchSample ? 1.0f : 2.0f;
+        float phase = sig_osc_RatioPhasor_generate(&phasor, reference,
+            numerator, 1.0f, 0.0f);
+        double cycles = numerator * (referenceCycles + reference);
+        float locked = (float) (cycles - floor(cycles));
+
+        if (i == switchSample) {
+            // The phase doesn't jump, even though it's now a quarter cycle away
+            // from the locked phase.
+            TEST_ASSERT_TRUE(phaseDistance(previousPhase, phase) < 0.01f);
+            TEST_ASSERT_TRUE(phaseDistance(locked, phase) > 0.2f);
+        } else if (i == halfwaySample) {
+            // Halfway through the glide, the distance has fallen by 30 dB.
+            TEST_ASSERT_FLOAT_WITHIN(0.0002f, 0.25f * sqrtf(0.001f),
+                phaseDistance(locked, phase));
+        } else if (i == settledSample) {
+            // By the end, it has fallen by 60 dB.
+            TEST_ASSERT_FLOAT_WITHIN(0.0002f, 0.25f * 0.001f,
+                phaseDistance(locked, phase));
+        }
+
+        previousPhase = phase;
+        float previous = reference;
+        reference = advancePhase(&referenceAccumulator, frequency,
+            sampleRate);
+        if (reference < previous) {
+            referenceCycles += 1.0;
+        }
+    }
+}
+
+void test_sig_osc_RatioPhasor_followsWithoutLocking(void) {
+    float sampleRate = 48000.0f;
+    float frequency = 100.0f;
+    float reference = 0.0f;
+    uint32_t referenceAccumulator = 0;
+    float previousReference = 0.0f;
+    float previousPhase = 0.0f;
+    struct sig_osc_RatioPhasor phasor;
+    sig_osc_RatioPhasor_init(&phasor);
+
+    // The phasor can't lock when the numerator isn't a whole number. It still
+    // moves at the ratio, even when the reference wraps.
+    for (size_t i = 0; i < 4800; i++) {
+        float phase = sig_osc_RatioPhasor_generate(&phasor, reference,
+            1.5f, 1.0f, 0.0f);
+        if (i > 0) {
+            float referenceStep = reference - previousReference;
+            referenceStep -= roundf(referenceStep);
+            float expected = sig_osc_Oscillator_wrapPhase(
+                previousPhase + 1.5f * referenceStep);
+            TEST_ASSERT_FLOAT_WITHIN(0.00001f, 0.0f,
+                phaseDistance(expected, phase));
+        }
+
+        previousPhase = phase;
+        previousReference = reference;
+        reference = advancePhase(&referenceAccumulator, frequency,
+            sampleRate);
+    }
+}
+
+void test_sig_osc_RatioPhasor_followsFractionalTransposition(void) {
+    float sampleRate = 48000.0f;
+    float frequency = 100.0f;
+    float octaves = 0.25f;
+    float transposedRatio = 3.0f / 2.0f * powf(2.0f, octaves);
+    float reference = 0.0f;
+    uint32_t referenceAccumulator = 0;
+    float previousReference = 0.0f;
+    float previousPhase = 0.0f;
+    struct sig_osc_RatioPhasor phasor;
+    sig_osc_RatioPhasor_init(&phasor);
+
+    // The phasor can't lock when it's transposed by part of an octave. It still
+    // moves at the transposed ratio.
+    for (size_t i = 0; i < 4800; i++) {
+        float phase = sig_osc_RatioPhasor_generate(&phasor, reference,
+            3.0f, 2.0f, octaves);
+        if (i > 0) {
+            float referenceStep = reference - previousReference;
+            referenceStep -= roundf(referenceStep);
+            float expected = sig_osc_Oscillator_wrapPhase(
+                previousPhase + transposedRatio * referenceStep);
+            TEST_ASSERT_FLOAT_WITHIN(0.00001f, 0.0f,
+                phaseDistance(expected, phase));
+        }
+
+        previousPhase = phase;
+        previousReference = reference;
+        reference = advancePhase(&referenceAccumulator, frequency,
+            sampleRate);
+    }
+}
+
+void test_sig_osc_RatioPhasor_followsDenominatorBelowOne(void) {
+    float sampleRate = 48000.0f;
+    float reference = 0.0f;
+    uint32_t referenceAccumulator = 0;
+    float previousReference = 0.0f;
+    float previousPhase = 0.0f;
+    struct sig_osc_RatioPhasor phasor;
+    sig_osc_RatioPhasor_init(&phasor);
+
+    // The phasor can't lock when the denominator is below 1.0. It still moves
+    // at the ratio.
+    for (size_t i = 0; i < 48000; i++) {
+        float phase = sig_osc_RatioPhasor_generate(&phasor, reference,
+            1.0f, 0.5f, 0.0f);
+        if (i > 0) {
+            float referenceStep = reference - previousReference;
+            referenceStep -= roundf(referenceStep);
+            float expected = sig_osc_Oscillator_wrapPhase(
+                previousPhase + 2.0f * referenceStep);
+            TEST_ASSERT_FLOAT_WITHIN(0.00001f, 0.0f,
+                phaseDistance(expected, phase));
+        }
+
+        previousPhase = phase;
+        previousReference = reference;
+        reference = advancePhase(&referenceAccumulator, 100.0f, sampleRate);
+    }
+}
+
+void test_sig_osc_RatioPhasor_locksToBackwardReference(void) {
+    float sampleRate = 48000.0f;
+    float reference = 0.0f;
+    uint32_t referenceAccumulator = 0;
+    double referenceCycles = 0.0;
+    struct sig_osc_RatioPhasor phasor;
+    sig_osc_RatioPhasor_init(&phasor);
+
+    // When the reference runs backward, the phasor does too.
+    for (size_t i = 0; i < 4800; i++) {
+        float phase = sig_osc_RatioPhasor_generate(&phasor, reference,
+            2.0f, 3.0f, 0.0f);
+        double cycles = (2.0 / 3.0) * (referenceCycles + reference);
+        float expected = (float) (cycles - floor(cycles));
+        TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f,
+            phaseDistance(expected, phase));
+
+        float previous = reference;
+        reference = advancePhase(&referenceAccumulator, -100.0f, sampleRate);
+        if (reference > previous) {
+            referenceCycles -= 1.0;
+        }
+    }
+}
+
+void test_sig_osc_RatioPhasor_realignsAfterDenominatorChange(void) {
+    float sampleRate = 48000.0f;
+    float frequency = 100.0f;
+    size_t cycleLength = 480;
+    float reference = 0.0f;
+    uint32_t referenceAccumulator = 0;
+    struct sig_osc_RatioPhasor steady;
+    struct sig_osc_RatioPhasor changed;
+    sig_osc_RatioPhasor_init(&steady);
+    sig_osc_RatioPhasor_init(&changed);
+
+    // Two phasors follow the same reference at 1:4. One changes to 1:3 for
+    // three reference cycles, then returns to 1:4.
+    size_t changeSample = 5 * cycleLength;
+    size_t returnSample = changeSample + 3 * cycleLength;
+    size_t numSamples = returnSample + 8 * cycleLength;
+    for (size_t i = 0; i < numSamples; i++) {
+        float denominator = i >= changeSample && i < returnSample ?
+            3.0f : 4.0f;
+        float steadyPhase = sig_osc_RatioPhasor_generate(&steady, reference,
+            1.0f, 4.0f, 0.0f);
+        float changedPhase = sig_osc_RatioPhasor_generate(&changed,
+            reference, 1.0f, denominator, 0.0f);
+
+        // The phasors should be aligned whenever they have the same ratio.
+        if (i < changeSample || i >= returnSample) {
+            TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f,
+                phaseDistance(steadyPhase, changedPhase));
+        }
+
+        reference = advancePhase(&referenceAccumulator, frequency,
+            sampleRate);
+    }
+}
+
+void test_sig_osc_RatioPhasor_followsRatioChangesWithinABlock(void) {
+    float sampleRate = 48000.0f;
+    float frequency = 1000.0f;
+    float reference = 0.0f;
+    float previousReference = 0.0f;
+    float previousPhase = 0.0f;
+    uint32_t referenceAccumulator = 0;
+    int64_t referenceCycles = 0;
+    struct sig_osc_RatioPhasor phasor;
+    sig_osc_RatioPhasor_init(&phasor);
+
+    // Each row contains a numerator, a denominator, and a number of octaves.
+    float ratios[9][3] = {
+        {1.0f, 1.0f, 0.0f},
+        {2.0f, 1.0f, 0.0f},
+        {2.0f, 3.0f, 0.0f},
+        {2.0f, 3.0f, 1.0f},
+        {2.0f, 3.0f, -1.0f},
+        {3.0f, 2.0f, -1.0f},
+        {3.0f, 2.0f, 0.5f},
+        {1.0f, 4.0f, 0.5f},
+        {1.0f, 4.0f, 0.0f}
+    };
+
+    // Change the ratio on every sample.
+    for (size_t i = 0; i < 1440; i++) {
+        float numerator = ratios[i % 9][0];
+        float denominator = ratios[i % 9][1];
+        float octaves = ratios[i % 9][2];
+        float phase = sig_osc_RatioPhasor_generate(&phasor, reference,
+            numerator, denominator, octaves);
+        double ratio = (double) numerator / (double) denominator *
+            pow(2.0, (double) octaves);
+
+        if (octaves == roundf(octaves)) {
+            // With whole octaves, the phasor is locked. The period is the
+            // denominator, doubled for each octave down.
+            int64_t period = (int64_t) denominator;
+            if (octaves < 0.0f) {
+                period <<= (int64_t) -octaves;
+            }
+            double cycles = ratio * ((double) (referenceCycles % period) +
+                (double) reference);
+            float expected = (float) (cycles - floor(cycles));
+            TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f,
+                phaseDistance(expected, phase));
+        } else {
+            // With part of an octave, the phasor moves at the ratio without
+            // locking.
+            float referenceStep = reference - previousReference;
+            referenceStep -= roundf(referenceStep);
+            float expected = sig_osc_Oscillator_wrapPhase(
+                previousPhase + (float) ratio * referenceStep);
+            TEST_ASSERT_FLOAT_WITHIN(0.00001f, 0.0f,
+                phaseDistance(expected, phase));
+        }
+
+        previousPhase = phase;
+        previousReference = reference;
+        reference = advancePhase(&referenceAccumulator, frequency,
+            sampleRate);
+        if (reference < previousReference) {
+            referenceCycles++;
+        }
+    }
+}
+
+void test_sig_osc_RatioPhasor_isAccurateWithoutLocking(void) {
+    float sampleRate = 48000.0f;
+    float octaves = 0.5f;
+    float reference = 0.0f;
+    float previousPhase = 0.0f;
+    uint32_t referenceAccumulator = 0;
+    double cycles = 0.0;
+    struct sig_osc_RatioPhasor phasor;
+    sig_osc_RatioPhasor_init(&phasor);
+
+    // In 200 seconds, a 0.5 Hz reference completes 100 cycles. At 1:64 and up
+    // half an octave, the phasor completes 100 / 64 * sqrt(2).
+    size_t numSamples = 9600000;
+    for (size_t i = 0; i <= numSamples; i++) {
+        float phase = sig_osc_RatioPhasor_generate(&phasor, reference, 1.0f,
+            64.0f, octaves);
+        double step = (double) phase - (double) previousPhase;
+        cycles += step - round(step);
+        previousPhase = phase;
+        reference = advancePhase(&referenceAccumulator, 0.5f, sampleRate);
+    }
+
+    TEST_ASSERT_FLOAT_WITHIN(0.003f, 100.0f / 64.0f * sqrtf(2.0f),
+        (float) cycles);
+}
+
+void test_sig_osc_RatioPhasor_limitsFrequency(void) {
+    float sampleRate = 48000.0f;
+    float maxFrequency = 20000.0f;
+    float reference = 0.0f;
+    uint32_t referenceAccumulator = 0;
+    float previousPhase = 0.0f;
+    struct sig_osc_RatioPhasor phasor;
+    sig_osc_RatioPhasor_init(&phasor);
+    sig_osc_RatioPhasor_setMaxFrequency(&phasor, maxFrequency, sampleRate);
+
+    // At 523:1 and up five octaves, the phasor would run at about 1.7 MHz
+    // without a limit.
+    for (size_t i = 0; i < 4800; i++) {
+        float phase = sig_osc_RatioPhasor_generate(&phasor, reference,
+            523.0f, 1.0f, 5.0f);
+        if (i > 0) {
+            float step = phase - previousPhase;
+            if (step < 0.0f) {
+                step += 1.0f;
+            }
+            TEST_ASSERT_FLOAT_WITHIN(0.00001f, maxFrequency / sampleRate,
+                step);
+        }
+
+        previousPhase = phase;
+        reference = advancePhase(&referenceAccumulator, 100.0f, sampleRate);
+    }
+}
+
+void test_sig_osc_RatioPhasor_limitsToNyquistByDefault(void) {
+    float sampleRate = 48000.0f;
+    float reference = 0.0f;
+    uint32_t referenceAccumulator = 0;
+    float previousPhase = 0.0f;
+    struct sig_osc_RatioPhasor phasor;
+    sig_osc_RatioPhasor_init(&phasor);
+
+    // By default, the phasor is limited to half a cycle per sample.
+    for (size_t i = 0; i < 480; i++) {
+        float phase = sig_osc_RatioPhasor_generate(&phasor, reference,
+            523.0f, 1.0f, 5.0f);
+        if (i > 0) {
+            TEST_ASSERT_FLOAT_WITHIN(0.00001f, 0.5f,
+                phaseDistance(previousPhase, phase));
+        }
+
+        previousPhase = phase;
+        reference = advancePhase(&referenceAccumulator, 100.0f, sampleRate);
+    }
+}
+
+void test_sig_osc_PeakFrequency_measuresPhaseRate(void) {
+    float sampleRate = 48000.0f;
+    float phase = 0.0f;
+    uint32_t phaseAccumulator = 0;
+    struct sig_osc_PeakFrequency peak;
+    sig_osc_PeakFrequency_init(&peak);
+    sig_osc_PeakFrequency_calculateCoefficient(&peak, 0.05f, sampleRate);
+
+    // The phase ramps at a steady 1 kHz.
+    for (size_t i = 0; i < 4800; i++) {
+        float frequency = sig_osc_PeakFrequency_generate(&peak, phase,
+            sampleRate);
+        if (i > 0) {
+            TEST_ASSERT_FLOAT_WITHIN(0.5f, 1000.0f, frequency);
+        }
+        phase = advancePhase(&phaseAccumulator, 1000.0f, sampleRate);
+    }
+}
+
+void test_sig_osc_PeakFrequency_holdsAndReleasesPeak(void) {
+    float sampleRate = 48000.0f;
+    float release = 0.3f;
+    size_t releaseSamples = 14400;
+    size_t slowSample = 2400;
+    float phase = 0.0f;
+    uint32_t phaseAccumulator = 0;
+    struct sig_osc_PeakFrequency peak;
+    sig_osc_PeakFrequency_init(&peak);
+    sig_osc_PeakFrequency_calculateCoefficient(&peak, release, sampleRate);
+
+    // When the phase slows from 1 kHz to 10 Hz, the peak falls by 30 dB in half
+    // the release time. It stops falling at 10 Hz.
+    for (size_t i = 0; i <= slowSample + releaseSamples; i++) {
+        float frequency = i < slowSample ? 1000.0f : 10.0f;
+        float result = sig_osc_PeakFrequency_generate(&peak, phase,
+            sampleRate);
+        if (i == slowSample + releaseSamples / 2) {
+            TEST_ASSERT_FLOAT_WITHIN(0.1f, 1000.0f * sqrtf(0.001f), result);
+        } else if (i == slowSample + releaseSamples) {
+            TEST_ASSERT_FLOAT_WITHIN(0.1f, 10.0f, result);
+        }
+        phase = advancePhase(&phaseAccumulator, frequency, sampleRate);
+    }
+}
+
+void test_sig_detent(void) {
+    // Values within the tolerance snap to the nearest whole number.
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, sig_detent(0.004f, 0.005f));
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, sig_detent(-0.004f, 0.005f));
+    TEST_ASSERT_EQUAL_FLOAT(2.0f, sig_detent(1.996f, 0.005f));
+    TEST_ASSERT_EQUAL_FLOAT(-3.0f, sig_detent(-3.003f, 0.005f));
+
+    // Other values don't change.
+    TEST_ASSERT_EQUAL_FLOAT(0.006f, sig_detent(0.006f, 0.005f));
+    TEST_ASSERT_EQUAL_FLOAT(-1.5f, sig_detent(-1.5f, 0.005f));
+    TEST_ASSERT_EQUAL_FLOAT(2.25f, sig_detent(2.25f, 0.005f));
+}
+
+void test_sig_dsp_Detent(void) {
+    struct sig_dsp_Detent* snap = sig_dsp_Detent_new(&allocator, context);
+    float_array_ptr source = sig_AudioBlock_new(&allocator, audioSettings);
+    snap->inputs.source = source;
+    snap->parameters.tolerance = 0.01f;
+
+    // Only samples within the tolerance snap to a whole number.
+    float values[4] = {0.995f, 1.5f, -2.008f, 0.02f};
+    float expected[4] = {1.0f, 1.5f, -2.0f, 0.02f};
+    for (size_t i = 0; i < audioSettings->blockSize; i++) {
+        FLOAT_ARRAY(source)[i] = values[i % 4];
+    }
+
+    snap->signal.generate(snap);
+
+    for (size_t i = 0; i < audioSettings->blockSize; i++) {
+        TEST_ASSERT_EQUAL_FLOAT(expected[i % 4],
+            FLOAT_ARRAY(snap->outputs.main)[i]);
+    }
+
+    sig_dsp_Detent_destroy(&allocator, snap);
+}
+
+void test_sig_dsp_Phasor(void) {
+    float frequency = 440.0f;
+    struct sig_dsp_Phasor* phasor = sig_dsp_Phasor_new(&allocator, context);
+    phasor->inputs.frequency = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, frequency);
+
+    // The phase ramps from 0.0, wraps at 1.0, and continues across blocks.
+    for (size_t block = 0; block < 4; block++) {
+        phasor->signal.generate(phasor);
+        for (size_t i = 0; i < audioSettings->blockSize; i++) {
+            double cycles = (double) (block * audioSettings->blockSize + i) *
+                frequency / audioSettings->sampleRate;
+            float expected = (float) (cycles - floor(cycles));
+            TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, phaseDistance(expected,
+                FLOAT_ARRAY(phasor->outputs.main)[i]));
+        }
+    }
+
+    sig_dsp_Phasor_destroy(&allocator, phasor);
+}
+
+// Returns the number of cycles that a phasor completes in a number of samples.
+double phasorCyclesAtFrequency(float frequency, size_t numSamples) {
+    struct sig_dsp_Phasor* phasor = sig_dsp_Phasor_new(&allocator, context);
+    phasor->inputs.frequency = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, frequency);
+    size_t blockSize = audioSettings->blockSize;
+    double cycles = 0.0;
+    float previous = 0.0f;
+
+    for (size_t block = 0; block < numSamples / blockSize; block++) {
+        phasor->signal.generate(phasor);
+        for (size_t i = 0; i < blockSize; i++) {
+            float phase = FLOAT_ARRAY(phasor->outputs.main)[i];
+            double step = (double) phase - (double) previous;
+            cycles += step - round(step);
+            previous = phase;
+        }
+    }
+
+    sig_dsp_Phasor_destroy(&allocator, phasor);
+
+    return cycles;
+}
+
+void test_sig_dsp_Phasor_isAccurateAtLowFrequencies(void) {
+    // At 0.01 Hz, one cycle takes 100 seconds. Generate an extra block, because
+    // the first output is the starting phase.
+    size_t blockSize = audioSettings->blockSize;
+    TEST_ASSERT_FLOAT_WITHIN(0.001f, 1.0f,
+        (float) phasorCyclesAtFrequency(0.01f, 4800000 + blockSize));
+
+    // The phase increment is rounded on every sample. Over 48,000,000 samples,
+    // this adds up to an error of at most 0.0112 cycles.
+    TEST_ASSERT_FLOAT_WITHIN(0.012f, 1.0f,
+        (float) phasorCyclesAtFrequency(0.001f, 48000000 + blockSize));
+}
+
+void test_sig_dsp_Phasor_runsBackward(void) {
+    struct sig_dsp_Phasor* phasor = sig_dsp_Phasor_new(&allocator, context);
+    phasor->inputs.frequency = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, -1.0f);
+    size_t blockSize = audioSettings->blockSize;
+    size_t numWraps = 0;
+    float previous = 0.0f;
+
+    // At -1 Hz, the phase falls through ten cycles in ten seconds. It wraps
+    // from 0.0 to just below 1.0.
+    for (size_t block = 0; block < 480000 / blockSize; block++) {
+        phasor->signal.generate(phasor);
+        for (size_t i = 0; i < blockSize; i++) {
+            float phase = FLOAT_ARRAY(phasor->outputs.main)[i];
+            TEST_ASSERT_TRUE(phase >= 0.0f);
+            TEST_ASSERT_TRUE(phase < 1.0f);
+            if (phase > previous) {
+                numWraps++;
+            }
+            previous = phase;
+        }
+    }
+    TEST_ASSERT_EQUAL_size_t(10, numWraps);
+
+    sig_dsp_Phasor_destroy(&allocator, phasor);
+}
+
+void test_sig_dsp_RatioPhasor(void) {
+    float frequency = 100.0f;
+    struct sig_dsp_Phasor* reference = sig_dsp_Phasor_new(&allocator,
+        context);
+    reference->inputs.frequency = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, frequency);
+
+    struct sig_dsp_Value* numerator = sig_dsp_Value_new(&allocator, context);
+    numerator->parameters.value = 2.0f;
+    struct sig_dsp_RatioPhasor* phasor = sig_dsp_RatioPhasor_new(&allocator,
+        context);
+    phasor->inputs.reference = reference->outputs.main;
+    phasor->inputs.numerator = numerator->outputs.main;
+    phasor->inputs.denominator = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 3.0f);
+    phasor->parameters.glide = 0.05f;
+
+    // The phasor stays locked at 2:3 across blocks.
+    size_t numBlocks = 100;
+    double referenceCycles = 0.0;
+    float previousReference = 0.0f;
+    float previousPhase = 0.0f;
+    for (size_t block = 0; block < numBlocks * 2; block++) {
+        if (block == numBlocks) {
+            numerator->parameters.value = 5.0f;
+        }
+
+        reference->signal.generate(reference);
+        numerator->signal.generate(numerator);
+        phasor->signal.generate(phasor);
+
+        for (size_t i = 0; i < audioSettings->blockSize; i++) {
+            float referencePhase = FLOAT_ARRAY(reference->outputs.main)[i];
+            if (referencePhase < previousReference) {
+                referenceCycles += 1.0;
+            }
+            previousReference = referencePhase;
+
+            float phase = FLOAT_ARRAY(phasor->outputs.main)[i];
+            if (block < numBlocks) {
+                double cycles = 2.0 / 3.0 * (referenceCycles + referencePhase);
+                float expected = (float) (cycles - floor(cycles));
+                TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f,
+                    phaseDistance(expected, phase));
+            } else if (block == numBlocks && i == 0) {
+                // The phase doesn't jump when the numerator changes.
+                TEST_ASSERT_TRUE(phaseDistance(previousPhase, phase) < 0.01f);
+            }
+            previousPhase = phase;
+        }
+    }
+
+    sig_dsp_RatioPhasor_destroy(&allocator, phasor);
+    sig_dsp_Phasor_destroy(&allocator, reference);
+}
+
+void test_sig_dsp_RatioPhasor_transposesByOctaves(void) {
+    float frequency = 100.0f;
+    struct sig_dsp_Phasor* reference = sig_dsp_Phasor_new(&allocator,
+        context);
+    reference->inputs.frequency = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, frequency);
+
+    struct sig_dsp_RatioPhasor* phasor = sig_dsp_RatioPhasor_new(&allocator,
+        context);
+    phasor->inputs.reference = reference->outputs.main;
+    phasor->inputs.numerator = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 2.0f);
+    phasor->inputs.denominator = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 3.0f);
+    phasor->inputs.octaves = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 1.0f);
+
+    // Transposing 2:3 up an octave locks the phasor at 4:3.
+    double referenceCycles = 0.0;
+    float previousReference = 0.0f;
+    for (size_t block = 0; block < 100; block++) {
+        reference->signal.generate(reference);
+        phasor->signal.generate(phasor);
+
+        for (size_t i = 0; i < audioSettings->blockSize; i++) {
+            float referencePhase = FLOAT_ARRAY(reference->outputs.main)[i];
+            if (referencePhase < previousReference) {
+                referenceCycles += 1.0;
+            }
+            previousReference = referencePhase;
+
+            double cycles = 4.0 / 3.0 * (referenceCycles + referencePhase);
+            float expected = (float) (cycles - floor(cycles));
+            TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, phaseDistance(expected,
+                FLOAT_ARRAY(phasor->outputs.main)[i]));
+        }
+    }
+
+    sig_dsp_RatioPhasor_destroy(&allocator, phasor);
+    sig_dsp_Phasor_destroy(&allocator, reference);
+}
+
+void test_sig_dsp_RatioPhasor_limitsFrequency(void) {
+    float maxFrequency = 10000.0f;
+    struct sig_dsp_Phasor* reference = sig_dsp_Phasor_new(&allocator,
+        context);
+    reference->inputs.frequency = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 100.0f);
+
+    struct sig_dsp_RatioPhasor* phasor = sig_dsp_RatioPhasor_new(&allocator,
+        context);
+    phasor->inputs.reference = reference->outputs.main;
+    phasor->inputs.numerator = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 523.0f);
+    phasor->inputs.octaves = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 5.0f);
+    phasor->parameters.maxFrequency = maxFrequency;
+
+    // Without a limit, the phasor would run at about 1.7 MHz.
+    float expectedStep = maxFrequency / audioSettings->sampleRate;
+    float previousPhase = 0.0f;
+    for (size_t block = 0; block < 4; block++) {
+        reference->signal.generate(reference);
+        phasor->signal.generate(phasor);
+
+        for (size_t i = 0; i < audioSettings->blockSize; i++) {
+            float phase = FLOAT_ARRAY(phasor->outputs.main)[i];
+            if (block > 0 || i > 0) {
+                float step = phase - previousPhase;
+                if (step < 0.0f) {
+                    step += 1.0f;
+                }
+                TEST_ASSERT_FLOAT_WITHIN(0.00001f, expectedStep, step);
+            }
+            previousPhase = phase;
+        }
+    }
+
+    sig_dsp_RatioPhasor_destroy(&allocator, phasor);
+    sig_dsp_Phasor_destroy(&allocator, reference);
+}
+
+void test_sig_dsp_WavetableReader(void) {
+    struct sig_Buffer* sineTable = newSineTable(4096);
+    struct sig_dsp_Phasor* phasor = sig_dsp_Phasor_new(&allocator, context);
+    phasor->inputs.frequency = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 440.0f);
+
+    struct sig_dsp_WavetableReader* reader = sig_dsp_WavetableReader_new(
+        &allocator, context);
+    reader->wavetable = sineTable;
+    reader->inputs.phase = phasor->outputs.main;
+    reader->inputs.phaseOffset = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 0.25f);
+    reader->inputs.mul = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 0.5f);
+    reader->inputs.add = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 0.1f);
+
+    // The phase offset is added before reading the table. The gain and offset
+    // are applied afterwards.
+    for (size_t block = 0; block < 4; block++) {
+        phasor->signal.generate(phasor);
+        reader->signal.generate(reader);
+        for (size_t i = 0; i < audioSettings->blockSize; i++) {
+            float phase = FLOAT_ARRAY(phasor->outputs.main)[i];
+            float expected = 0.5f * sinf(sig_TWOPI * (phase + 0.25f)) + 0.1f;
+            TEST_ASSERT_FLOAT_WITHIN(0.001f, expected,
+                FLOAT_ARRAY(reader->outputs.main)[i]);
+        }
+    }
+
+    sig_dsp_WavetableReader_destroy(&allocator, reader);
+    sig_dsp_Phasor_destroy(&allocator, phasor);
+    sig_Buffer_destroy(&allocator, sineTable);
+}
+
+void test_sig_dsp_AdditiveWavetableBankReader(void) {
+    struct sig_AdditiveWavetableBank* bank = newStandardWavetableBank(10,
+        2048, 20.0f, 20000.0f, sig_HarmonicTaper_NONE);
+    float sawIndex = sig_osc_WavetableBank_tableIndex(
+        sig_StandardWaveform_SAW, sig_StandardWaveform_COUNT);
+    struct sig_dsp_Value* frequency = sig_dsp_Value_new(&allocator, context);
+    struct sig_dsp_Phasor* phasor = sig_dsp_Phasor_new(&allocator, context);
+    phasor->inputs.frequency = frequency->outputs.main;
+
+    struct sig_dsp_AdditiveWavetableBankReader* reader =
+        sig_dsp_AdditiveWavetableBankReader_new(&allocator, context);
+    reader->wavetables = bank;
+    reader->inputs.phase = phasor->outputs.main;
+    reader->inputs.tableIndex = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, sawIndex);
+
+    // The output is band-limited for the phase's current frequency, even when
+    // it falls or is negative.
+    float frequencies[6] = {100.0f, 5000.0f, 1234.0f, 30.0f, 15000.0f,
+        -440.0f};
+    for (size_t f = 0; f < 6; f++) {
+        frequency->parameters.value = frequencies[f];
+        float level = sig_AdditiveWavetableBank_levelForFrequency(bank,
+            frequencies[f]);
+        for (size_t block = 0; block < 4; block++) {
+            frequency->signal.generate(frequency);
+            phasor->signal.generate(phasor);
+            reader->signal.generate(reader);
+            // A new frequency first affects the phase on the second sample.
+            for (size_t i = block == 0 ? 1 : 0; i < audioSettings->blockSize;
+                i++) {
+                float phase = FLOAT_ARRAY(phasor->outputs.main)[i];
+                float expected = sig_AdditiveWavetableBank_readLinearAtPhase(
+                    bank, level, (float) sig_StandardWaveform_SAW, phase);
+                TEST_ASSERT_FLOAT_WITHIN(0.001f, expected,
+                    FLOAT_ARRAY(reader->outputs.main)[i]);
+            }
+        }
+    }
+
+    sig_dsp_AdditiveWavetableBankReader_destroy(&allocator, reader);
+    sig_dsp_Phasor_destroy(&allocator, phasor);
+    sig_AdditiveWavetableBank_destroy(&allocator, bank);
+}
+
+// Measures the mean output of a carrier whose phase is modulated by a sine,
+// with both following the same phasor. The modulator changes from 2:1 to 1:1
+// partway through a cycle, and the mean is measured after its glide has
+// finished.
+float meanOfPhaseLockedModulation(struct sig_AdditiveWavetableBank* bank,
+    struct sig_Buffer* sineTable, float tableIndex, float index) {
+    float frequency = 50.0f;
+    struct sig_dsp_Phasor* phasor = sig_dsp_Phasor_new(&allocator, context);
+    phasor->inputs.frequency = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, frequency);
+
+    struct sig_dsp_Value* numerator = sig_dsp_Value_new(&allocator, context);
+    numerator->parameters.value = 2.0f;
+    struct sig_dsp_RatioPhasor* ratio = sig_dsp_RatioPhasor_new(&allocator,
+        context);
+    ratio->inputs.reference = phasor->outputs.main;
+    ratio->inputs.numerator = numerator->outputs.main;
+    ratio->parameters.glide = 0.05f;
+
+    struct sig_dsp_WavetableReader* modulator = sig_dsp_WavetableReader_new(
+        &allocator, context);
+    modulator->wavetable = sineTable;
+    modulator->inputs.phase = ratio->outputs.main;
+    modulator->inputs.mul = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, index);
+
+    struct sig_dsp_AdditiveWavetableBankReader* carrier =
+        sig_dsp_AdditiveWavetableBankReader_new(&allocator, context);
+    carrier->wavetables = bank;
+    carrier->inputs.phase = phasor->outputs.main;
+    carrier->inputs.phaseOffset = modulator->outputs.main;
+    carrier->inputs.tableIndex = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, tableIndex);
+    carrier->parameters.peakRelease = 1.0f;
+
+    size_t blocksPerSecond = (size_t) (audioSettings->sampleRate /
+        (float) audioSettings->blockSize);
+    size_t blocksPerQuarterCycle = (size_t) (audioSettings->sampleRate /
+        (4.0f * frequency * (float) audioSettings->blockSize));
+    size_t switchBlock = blocksPerSecond / 2 + blocksPerQuarterCycle;
+    double sum = 0.0;
+    size_t numSamples = 0;
+    for (size_t block = 0; block < blocksPerSecond * 2; block++) {
+        if (block == switchBlock) {
+            numerator->parameters.value = 1.0f;
+        }
+
+        phasor->signal.generate(phasor);
+        numerator->signal.generate(numerator);
+        ratio->signal.generate(ratio);
+        modulator->signal.generate(modulator);
+        carrier->signal.generate(carrier);
+
+        if (block >= blocksPerSecond) {
+            for (size_t i = 0; i < audioSettings->blockSize; i++) {
+                sum += FLOAT_ARRAY(carrier->outputs.main)[i];
+                numSamples++;
+            }
+        }
+    }
+
+    sig_dsp_AdditiveWavetableBankReader_destroy(&allocator, carrier);
+    sig_dsp_WavetableReader_destroy(&allocator, modulator);
+    sig_dsp_RatioPhasor_destroy(&allocator, ratio);
+    sig_dsp_Phasor_destroy(&allocator, phasor);
+
+    return (float) (sum / (double) numSamples);
+}
+
+void test_sig_dsp_AdditiveWavetableBankReader_holdsPeak(void) {
+    struct sig_AdditiveWavetableBank* bank = newStandardWavetableBank(10,
+        2048, 20.0f, 20000.0f, sig_HarmonicTaper_NONE);
+    float sawIndex = sig_osc_WavetableBank_tableIndex(
+        sig_StandardWaveform_SAW, sig_StandardWaveform_COUNT);
+    struct sig_dsp_Value* frequency = sig_dsp_Value_new(&allocator, context);
+    struct sig_dsp_Phasor* phasor = sig_dsp_Phasor_new(&allocator, context);
+    phasor->inputs.frequency = frequency->outputs.main;
+
+    struct sig_dsp_AdditiveWavetableBankReader* reader =
+        sig_dsp_AdditiveWavetableBankReader_new(&allocator, context);
+    reader->wavetables = bank;
+    reader->inputs.phase = phasor->outputs.main;
+    reader->inputs.tableIndex = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, sawIndex);
+    reader->parameters.peakRelease = 10.0f;
+
+    // With a long release time, the output stays band-limited for the peak
+    // frequency after the phase slows down.
+    float peakFrequency = 5000.0f;
+    float level = sig_AdditiveWavetableBank_levelForFrequency(bank,
+        peakFrequency);
+    for (size_t block = 0; block < 4; block++) {
+        frequency->parameters.value = block < 2 ? peakFrequency : 100.0f;
+        frequency->signal.generate(frequency);
+        phasor->signal.generate(phasor);
+        reader->signal.generate(reader);
+        // The frequency can't be measured until the second sample.
+        for (size_t i = block == 0 ? 1 : 0; i < audioSettings->blockSize;
+            i++) {
+            float phase = FLOAT_ARRAY(phasor->outputs.main)[i];
+            float expected = sig_AdditiveWavetableBank_readLinearAtPhase(
+                bank, level, (float) sig_StandardWaveform_SAW, phase);
+            TEST_ASSERT_FLOAT_WITHIN(0.001f, expected,
+                FLOAT_ARRAY(reader->outputs.main)[i]);
+        }
+    }
+
+    sig_dsp_AdditiveWavetableBankReader_destroy(&allocator, reader);
+    sig_dsp_Phasor_destroy(&allocator, phasor);
+    sig_AdditiveWavetableBank_destroy(&allocator, bank);
+}
+
+void test_sig_dsp_RatioPhasor_phaseModulationHasNoDC(void) {
+    struct sig_AdditiveWavetableBank* bank = newStandardWavetableBank(10,
+        2048, 20.0f, 2000.0f, sig_HarmonicTaper_LANCZOS);
+    struct sig_Buffer* sineTable = newSineTable(2048);
+    float shapes[2] = {
+        sig_osc_WavetableBank_tableIndex(sig_StandardWaveform_SINE,
+            sig_StandardWaveform_COUNT),
+        sig_osc_WavetableBank_tableIndex(sig_StandardWaveform_SQUARE,
+            sig_StandardWaveform_COUNT)
+    };
+    float indices[2] = {0.3f, 0.45f};
+
+    // When a carrier and modulator run independently at 1:1, phase modulation
+    // can produce DC of up to about 0.6 for a sine and 0.7 for a square.
+    // Locking their phases removes it.
+    for (size_t shape = 0; shape < 2; shape++) {
+        for (size_t i = 0; i < 2; i++) {
+            float mean = meanOfPhaseLockedModulation(bank, sineTable,
+                shapes[shape], indices[i]);
+            TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, mean);
+        }
+    }
+
+    sig_Buffer_destroy(&allocator, sineTable);
+    sig_AdditiveWavetableBank_destroy(&allocator, bank);
+}
+
+void test_sig_dsp_WavetableBankReader(void) {
+    size_t tableLength = 2048;
+    struct sig_WavetableBank* bank = sig_WavetableBank_new(&allocator, 2,
+        tableLength);
+    sig_Buffer_fillWithWaveform(bank->waves[0], sig_waveform_sine,
+        tableLength, 0.0f, 1.0f);
+    sig_Buffer_fillWithWaveform(bank->waves[1], sig_waveform_triangle,
+        tableLength, 0.0f, 1.0f);
+
+    struct sig_dsp_Phasor* phasor = sig_dsp_Phasor_new(&allocator, context);
+    phasor->inputs.frequency = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 440.0f);
+
+    struct sig_dsp_WavetableBankReader* reader =
+        sig_dsp_WavetableBankReader_new(&allocator, context);
+    reader->wavetables = bank;
+    reader->inputs.phase = phasor->outputs.main;
+    reader->inputs.phaseOffset = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 0.25f);
+    reader->inputs.tableIndex = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 0.25f);
+    reader->inputs.mul = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 0.5f);
+    reader->inputs.add = sig_AudioBlock_newWithValue(&allocator,
+        audioSettings, 0.1f);
+
+    // In a bank of two tables, an index of 0.25 is halfway between the first
+    // and the second.
+    for (size_t block = 0; block < 4; block++) {
+        phasor->signal.generate(phasor);
+        reader->signal.generate(reader);
+        for (size_t i = 0; i < audioSettings->blockSize; i++) {
+            float phase = FLOAT_ARRAY(phasor->outputs.main)[i] + 0.25f;
+            phase -= floorf(phase);
+            float radians = sig_TWOPI * phase;
+            float mixed = 0.5f * sig_waveform_sine(radians) +
+                0.5f * sig_waveform_triangle(radians);
+            TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.5f * mixed + 0.1f,
+                FLOAT_ARRAY(reader->outputs.main)[i]);
+        }
+    }
+
+    sig_dsp_WavetableBankReader_destroy(&allocator, reader);
+    sig_dsp_Phasor_destroy(&allocator, phasor);
+    sig_WavetableBank_destroy(&allocator, bank);
+}
+
+#define CLOCK_PULSE_WIDTH 5
+
+// Returns one sample of a clock that pulses at each sample in pulseStarts.
+float clockPulse(size_t sample, const size_t* pulseStarts,
+    size_t numPulses) {
+    for (size_t i = 0; i < numPulses; i++) {
+        if (sample >= pulseStarts[i] &&
+            sample < pulseStarts[i] + CLOCK_PULSE_WIDTH) {
+            return 1.0f;
+        }
+    }
+
+    return 0.0f;
+}
+
+void test_sig_osc_ClockPhasor_followsPulses(void) {
+    struct sig_osc_ClockPhasor phasor;
+    sig_osc_ClockPhasor_init(&phasor);
+    size_t period = 100;
+
+    // The phasor starts at the second pulse, once it can measure the period.
+    // From then on, it wraps at each pulse.
+    for (size_t n = 0; n < period * 10; n++) {
+        float pulse = n % period < CLOCK_PULSE_WIDTH ? 1.0f : 0.0f;
+        float phase = sig_osc_ClockPhasor_generate(&phasor, pulse, 0.5f);
+        float expected = n < period ? 0.0f :
+            (float) ((n - period) % period) / (float) period;
+        TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f,
+            phaseDistance(expected, phase));
+    }
+}
+
+void test_sig_osc_ClockPhasor_spreadsCorrection(void) {
+    struct sig_osc_ClockPhasor phasor;
+    sig_osc_ClockPhasor_init(&phasor);
+
+    // The clock speeds up from a period of 100 samples to 80.
+    size_t pulseStarts[9] = {0, 100, 200, 300, 400, 480, 560, 640, 720};
+    float previousPhase = 0.0f;
+
+    for (size_t n = 0; n < 800; n++) {
+        float phase = sig_osc_ClockPhasor_generate(&phasor,
+            clockPulse(n, pulseStarts, 9), 0.5f);
+
+        if (n == 480) {
+            // The pulse arrives 0.2 cycles early.
+            TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f,
+                phaseDistance(0.8f, phase));
+        }
+
+        // The phasor catches up gradually over the next period, advancing 1.2
+        // cycles in 80 samples.
+        TEST_ASSERT_TRUE(phaseDistance(previousPhase, phase) <=
+            1.2f / 80.0f + 0.0001f);
+
+        // It has caught up by the next pulse.
+        if (n >= 560) {
+            float expected = (float) ((n - 560) % 80) / 80.0f;
+            TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f,
+                phaseDistance(expected, phase));
+        }
+
+        previousPhase = phase;
+    }
+}
+
+void test_sig_osc_ClockPhasor_slowsWithoutJumping(void) {
+    struct sig_osc_ClockPhasor phasor;
+    sig_osc_ClockPhasor_init(&phasor);
+
+    // The clock slows down from a period of 100 samples to 120.
+    size_t pulseStarts[8] = {0, 100, 200, 300, 400, 520, 640, 760};
+    float previousPhase = 0.0f;
+
+    for (size_t n = 0; n < 880; n++) {
+        float phase = sig_osc_ClockPhasor_generate(&phasor,
+            clockPulse(n, pulseStarts, 8), 0.5f);
+
+        if (n == 520) {
+            // The pulse arrives 0.2 cycles late.
+            TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f,
+                phaseDistance(0.2f, phase));
+        }
+
+        // The phasor slows down instead of moving backward, advancing 0.8
+        // cycles in the next 120 samples.
+        float step = phase - previousPhase;
+        if (step < 0.0f) {
+            step += 1.0f;
+        }
+        TEST_ASSERT_TRUE(step <= 0.01f + 0.0001f);
+
+        if (n >= 640) {
+            float expected = (float) ((n - 640) % 120) / 120.0f;
+            TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f,
+                phaseDistance(expected, phase));
+        }
+
+        previousPhase = phase;
+    }
+}
+
+void test_sig_osc_ClockPhasor_keepsFrequencyWhenPulsesStop(void) {
+    struct sig_osc_ClockPhasor phasor;
+    sig_osc_ClockPhasor_init(&phasor);
+
+    // The pulses stop after the sixth.
+    size_t pulseStarts[6] = {0, 100, 200, 300, 400, 500};
+
+    // The phasor continues at the clock's last frequency.
+    for (size_t n = 0; n < 2000; n++) {
+        float phase = sig_osc_ClockPhasor_generate(&phasor,
+            clockPulse(n, pulseStarts, 6), 0.5f);
+        if (n >= 100) {
+            float expected = (float) ((n - 100) % 100) / 100.0f;
+            TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f,
+                phaseDistance(expected, phase));
+        }
+    }
+}
+
+void test_sig_osc_ClockPhasor_followsSlowClock(void) {
+    struct sig_osc_ClockPhasor phasor;
+    sig_osc_ClockPhasor_init(&phasor);
+
+    // A 0.5 Hz clock at 48 kHz, for 20 seconds.
+    size_t period = 96000;
+    size_t numPulses = 10;
+
+    for (size_t n = 0; n < period * numPulses; n++) {
+        float pulse = n % period < CLOCK_PULSE_WIDTH ? 1.0f : 0.0f;
+        float phase = sig_osc_ClockPhasor_generate(&phasor, pulse, 0.5f);
+
+        // After the fourth pulse, the phasor wraps at each pulse.
+        if (n % period == 0 && n / period >= 4) {
+            TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.0f,
+                phaseDistance(0.0f, phase));
+        }
+    }
+}
+
+void test_sig_osc_ClockPhasor_followsVerySlowClock(void) {
+    struct sig_osc_ClockPhasor phasor;
+    sig_osc_ClockPhasor_init(&phasor);
+
+    // A 0.01 Hz clock at 48 kHz, for 600 seconds.
+    size_t period = 4800000;
+    size_t numPulses = 6;
+
+    for (size_t n = 0; n < period * numPulses; n++) {
+        float pulse = n % period < CLOCK_PULSE_WIDTH ? 1.0f : 0.0f;
+        float phase = sig_osc_ClockPhasor_generate(&phasor, pulse, 0.5f);
+
+        // After the fourth pulse, the phasor wraps at each pulse. Rounding adds
+        // up to an error of about 0.0011 cycles over one period.
+        if (n % period == 0 && n / period >= 4) {
+            TEST_ASSERT_FLOAT_WITHIN(0.002f, 0.0f,
+                phaseDistance(0.0f, phase));
+        }
+    }
+}
+
+void test_sig_dsp_ClockPhasor(void) {
+    struct sig_dsp_ClockPhasor* phasor = sig_dsp_ClockPhasor_new(&allocator,
+        context);
+    float_array_ptr pulse = sig_AudioBlock_new(&allocator, audioSettings);
+    phasor->inputs.pulse = pulse;
+    size_t period = 100;
+    size_t blockSize = audioSettings->blockSize;
+
+    // The phasor follows the pulses across blocks, starting at the second one.
+    for (size_t block = 0; block < 20; block++) {
+        for (size_t i = 0; i < blockSize; i++) {
+            size_t n = block * blockSize + i;
+            FLOAT_ARRAY(pulse)[i] = n % period < CLOCK_PULSE_WIDTH ?
+                1.0f : 0.0f;
+        }
+
+        phasor->signal.generate(phasor);
+
+        for (size_t i = 0; i < blockSize; i++) {
+            size_t n = block * blockSize + i;
+            float expected = n < period ? 0.0f :
+                (float) ((n - period) % period) / (float) period;
+            TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, phaseDistance(expected,
+                FLOAT_ARRAY(phasor->outputs.main)[i]));
+        }
+    }
+
+    sig_dsp_ClockPhasor_destroy(&allocator, phasor);
 }
 
 void test_sig_dsp_Sequencer_stepsInOrder(void) {
@@ -2967,6 +4664,7 @@ int main(void) {
     UNITY_BEGIN();
 
     RUN_TEST(test_sig_fastMod1f);
+    RUN_TEST(test_sig_fastMod1f_staysBelowOne);
     RUN_TEST(test_sig_flooredfmodf);
     RUN_TEST(test_sig_clamp);
     RUN_TEST(test_sig_linearMap_zeroSourceRange);
@@ -2995,20 +4693,37 @@ int main(void) {
     RUN_TEST(test_sig_fillWithValue);
     RUN_TEST(test_sig_fillWithSilence);
     RUN_TEST(test_sig_AudioSettings_new);
+    RUN_TEST(test_sig_MALLOC_acceptsAddressOfAllocator);
     RUN_TEST(test_sig_samplesToSeconds);
     RUN_TEST(test_sig_AudioBlock_newWithValue);
     RUN_TEST(test_sig_interpolate_linear_wrapsAtEnd);
     RUN_TEST(test_sig_osc_Wavetable_negativePhaseStaysWithinTable);
+    RUN_TEST(test_sig_osc_Oscillator_normalizedPhase);
+    RUN_TEST(test_sig_osc_Oscillator_phaseIncrement);
+    RUN_TEST(test_sig_FFT_forward);
+    RUN_TEST(test_sig_FFT_forward_shortLengths);
+    RUN_TEST(test_sig_FFT_inverse);
+    RUN_TEST(test_sig_FFT_matchesDirectTransform);
+    RUN_TEST(test_sig_FFT_rejectsInvalidLengths);
     RUN_TEST(test_sig_waveform_harmonicGain);
     RUN_TEST(test_sig_waveform_harmonicTaper);
     RUN_TEST(test_sig_STANDARD_WAVEFORMS);
+    RUN_TEST(test_sig_waveform_sinePhaseTriangle);
+    RUN_TEST(test_sig_waveform_sinePhaseSaw);
+    RUN_TEST(test_sig_waveform_sinePhaseHarmonicGain);
+    RUN_TEST(test_sig_SINE_PHASE_WAVEFORMS);
     RUN_TEST(test_sig_Buffer_fillWithHarmonics_matchesWaveforms);
+    RUN_TEST(test_sig_Buffer_fillWithHarmonics_matchesSinePhaseWaveforms);
+    RUN_TEST(test_sig_Buffer_fillWithHarmonics_limitsHarmonics);
     RUN_TEST(test_sig_Buffer_fillWithHarmonics_lanczosLimitsOvershoot);
     RUN_TEST(test_sig_Buffer_fillWithHarmonics_isBandlimited);
     RUN_TEST(test_sig_WavetableBank_readLinearAtPhase_wrapsTableIndex);
+    RUN_TEST(test_sig_WavetableBank_init);
     RUN_TEST(test_sig_osc_WavetableBank_tableIndexIsCyclic);
     RUN_TEST(test_sig_osc_WavetableBank_tableIndex);
     RUN_TEST(test_sig_AdditiveWavetableBank_harmonicsStayBelowMax);
+    RUN_TEST(test_sig_AdditiveWavetableBank_rejectsInvalidTableLength);
+    RUN_TEST(test_sig_AdditiveWavetableBank_init);
     RUN_TEST(test_sig_AdditiveWavetableBank_customShapes);
     RUN_TEST(test_sig_AdditiveWavetableBank_tapersEachLevel);
     RUN_TEST(test_sig_AdditiveWavetableBank_levelForFrequency);
@@ -3066,6 +4781,42 @@ int main(void) {
     RUN_TEST(test_sig_filter_Ladder_calcStageInput);
     RUN_TEST(test_sig_filter_Ladder_calcStages);
     RUN_TEST(test_sig_dsp_Ladder_outputs);
+    RUN_TEST(test_sig_osc_RatioPhasor_locksToWholeRatio);
+    RUN_TEST(test_sig_osc_RatioPhasor_locksAcrossReferenceCycles);
+    RUN_TEST(test_sig_osc_RatioPhasor_locksWhenTransposedByOctaves);
+    RUN_TEST(test_sig_osc_RatioPhasor_locksToBackwardReference);
+    RUN_TEST(test_sig_osc_RatioPhasor_followReference);
+    RUN_TEST(test_sig_osc_RatioPhasor_glidesAfterRatioChange);
+    RUN_TEST(test_sig_osc_RatioPhasor_followsWithoutLocking);
+    RUN_TEST(test_sig_osc_RatioPhasor_followsFractionalTransposition);
+    RUN_TEST(test_sig_osc_RatioPhasor_followsDenominatorBelowOne);
+    RUN_TEST(test_sig_osc_RatioPhasor_realignsAfterDenominatorChange);
+    RUN_TEST(test_sig_osc_RatioPhasor_followsRatioChangesWithinABlock);
+    RUN_TEST(test_sig_osc_RatioPhasor_isAccurateWithoutLocking);
+    RUN_TEST(test_sig_osc_RatioPhasor_limitsFrequency);
+    RUN_TEST(test_sig_osc_RatioPhasor_limitsToNyquistByDefault);
+    RUN_TEST(test_sig_osc_PeakFrequency_measuresPhaseRate);
+    RUN_TEST(test_sig_osc_PeakFrequency_holdsAndReleasesPeak);
+    RUN_TEST(test_sig_detent);
+    RUN_TEST(test_sig_dsp_Detent);
+    RUN_TEST(test_sig_dsp_Phasor);
+    RUN_TEST(test_sig_dsp_Phasor_isAccurateAtLowFrequencies);
+    RUN_TEST(test_sig_dsp_Phasor_runsBackward);
+    RUN_TEST(test_sig_dsp_RatioPhasor);
+    RUN_TEST(test_sig_dsp_RatioPhasor_transposesByOctaves);
+    RUN_TEST(test_sig_dsp_RatioPhasor_limitsFrequency);
+    RUN_TEST(test_sig_dsp_WavetableReader);
+    RUN_TEST(test_sig_dsp_AdditiveWavetableBankReader);
+    RUN_TEST(test_sig_dsp_AdditiveWavetableBankReader_holdsPeak);
+    RUN_TEST(test_sig_dsp_RatioPhasor_phaseModulationHasNoDC);
+    RUN_TEST(test_sig_dsp_WavetableBankReader);
+    RUN_TEST(test_sig_osc_ClockPhasor_followsPulses);
+    RUN_TEST(test_sig_osc_ClockPhasor_spreadsCorrection);
+    RUN_TEST(test_sig_osc_ClockPhasor_slowsWithoutJumping);
+    RUN_TEST(test_sig_osc_ClockPhasor_keepsFrequencyWhenPulsesStop);
+    RUN_TEST(test_sig_osc_ClockPhasor_followsSlowClock);
+    RUN_TEST(test_sig_osc_ClockPhasor_followsVerySlowClock);
+    RUN_TEST(test_sig_dsp_ClockPhasor);
     RUN_TEST(test_sig_dsp_Sequencer_stepsInOrder);
     RUN_TEST(test_sig_dsp_Sequencer_stepDuration);
     RUN_TEST(test_sig_dsp_Sequencer_looping);

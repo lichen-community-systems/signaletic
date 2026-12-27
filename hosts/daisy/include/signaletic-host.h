@@ -46,6 +46,8 @@ struct sig_host_HardwareInterface {
     size_t numGateInputs;
     float* gateInputs;
 
+    float** gateInputBlocks;
+
     size_t numGPIOOutputs;
     float* gpioOutputs;
 

@@ -15,6 +15,8 @@ extern inline float sig_fmaxf(float a, float b);
 
 extern inline float sig_clamp(float value, float min, float max);
 
+extern inline float sig_detent(float value, float tolerance);
+
 extern inline float sig_fastMod1f(float x);
 
 extern inline float sig_flooredfmodf(float numer, float denom);
@@ -332,6 +334,26 @@ float sig_waveform_triangle(float phase) {
     return 2.0f * (val - 0.5f);
 }
 
+float sig_waveform_sinePhaseTriangle(float phase) {
+    float value = phase * (2.0f / sig_PI);
+
+    if (value < 1.0f) {
+        return value;
+    }
+
+    if (value < 3.0f) {
+        return 2.0f - value;
+    }
+
+    return value - 4.0f;
+}
+
+float sig_waveform_sinePhaseSaw(float phase) {
+    float value = phase * (1.0f / sig_PI);
+
+    return value < 1.0f ? value : value - 2.0f;
+}
+
 float sig_waveform_sineHarmonicGain(size_t harmonic) {
     return harmonic == 1 ? 1.0f : 0.0f;
 }
@@ -352,6 +374,21 @@ float sig_waveform_squareHarmonicGain(size_t harmonic) {
 
 float sig_waveform_reverseSawHarmonicGain(size_t harmonic) {
     return -sig_waveform_sawHarmonicGain(harmonic);
+}
+
+// Delaying a triangle by a quarter cycle turns its cosine harmonics into
+// sines, negating harmonics 3, 7, 11, ...
+float sig_waveform_sinePhaseTriangleHarmonicGain(size_t harmonic) {
+    float gain = sig_waveform_triangleHarmonicGain(harmonic);
+
+    return harmonic % 4 == 3 ? -gain : gain;
+}
+
+// Delaying a saw by half a cycle negates its odd harmonics.
+float sig_waveform_sinePhaseSawHarmonicGain(size_t harmonic) {
+    float gain = sig_waveform_sawHarmonicGain(harmonic);
+
+    return harmonic % 2 == 1 ? -gain : gain;
 }
 
 // Triangle harmonics are cosines, which start a quarter cycle into a sine.
@@ -384,6 +421,35 @@ const struct sig_WaveformShape
     }
 };
 
+const struct sig_WaveformShape
+    sig_SINE_PHASE_WAVEFORMS[sig_StandardWaveform_COUNT] = {
+    {
+        .generate = sig_waveform_sine,
+        .harmonic = sig_waveform_sineHarmonicGain,
+        .harmonicPhase = 0.0f
+    },
+    {
+        .generate = sig_waveform_sinePhaseTriangle,
+        .harmonic = sig_waveform_sinePhaseTriangleHarmonicGain,
+        .harmonicPhase = 0.0f
+    },
+    {
+        .generate = sig_waveform_sinePhaseSaw,
+        .harmonic = sig_waveform_sinePhaseSawHarmonicGain,
+        .harmonicPhase = 0.0f
+    },
+    {
+        .generate = sig_waveform_square,
+        .harmonic = sig_waveform_squareHarmonicGain,
+        .harmonicPhase = 0.0f
+    },
+    {
+        .generate = sig_waveform_reverseSaw,
+        .harmonic = sig_waveform_reverseSawHarmonicGain,
+        .harmonicPhase = 0.0f
+    }
+};
+
 float sig_waveform_harmonicGain(enum sig_StandardWaveform waveform,
     size_t harmonic) {
     return sig_STANDARD_WAVEFORMS[waveform].harmonic(harmonic);
@@ -399,26 +465,34 @@ float sig_waveform_harmonicTaper(enum sig_HarmonicTaper taper,
         return 1.0f;
     }
 
-    float x = sig_PI * (float) harmonic / (float) (numHarmonics + 1);
+    // The Lanczos sigma factor. Dividing by the fundamental's factor leaves the
+    // fundamental unscaled.
+    float step = sig_PI / (float) (numHarmonics + 1);
+    float x = step * (float) harmonic;
 
-    return sinf(x) / x;
+    return (sinf(x) / x) / (sinf(step) / step);
 }
 
 
 void sig_osc_Oscillator_init(struct sig_osc_Oscillator* self) {
-    self->phaseAccumulator = 0.0f;
+    self->phaseAccumulator = 0;
 }
 
 extern inline float sig_osc_Oscillator_eoc(float phase);
 
 extern inline float sig_osc_Oscillator_wrapPhase(float phase);
 
+extern inline float sig_osc_Oscillator_normalizedPhase(
+    uint32_t phaseAccumulator);
+
+extern inline uint32_t sig_osc_Oscillator_phaseIncrement(float cycles);
+
 extern inline void sig_osc_Oscillator_accumulatePhase(
-    float* phaseAccumulator, float frequency, float sampleRate);
+    uint32_t* phaseAccumulator, float frequency, float sampleRate);
 
 void sig_osc_Wavetable_init(struct sig_osc_Wavetable* self,
     struct sig_Buffer* wavetable) {
-    self->phaseAccumulator = 0.0f;
+    self->phaseAccumulator = 0;
     self->wavetable = wavetable;
 }
 
@@ -429,7 +503,7 @@ extern inline float sig_osc_Wavetable_generate(
 
 void sig_osc_WavetableBank_init(struct sig_osc_WavetableBank* self,
     struct sig_WavetableBank* wavetables) {
-    self->phaseAccumulator = 0.0f;
+    self->phaseAccumulator = 0;
     self->wavetables = wavetables;
 }
 
@@ -445,15 +519,126 @@ extern inline float sig_osc_WavetableBank_generate(
 void sig_osc_AdditiveWavetableBank_init(
     struct sig_osc_AdditiveWavetableBank* self,
     struct sig_AdditiveWavetableBank* wavetables) {
-    self->phaseAccumulator = 0.0f;
+    self->phaseAccumulator = 0;
     self->wavetables = wavetables;
     self->previousFrequency = 0.0f;
     self->level = 0.0f;
 }
 
+extern inline float sig_osc_AdditiveWavetableBank_readAtPhase(
+    struct sig_osc_AdditiveWavetableBank* self, float frequency, float phase,
+    float tableIndex);
+
 extern inline float sig_osc_AdditiveWavetableBank_generate(
     struct sig_osc_AdditiveWavetableBank* self, float frequency,
     float phaseOffset, float tableIndex, float sampleRate, float* eocOut);
+
+void sig_osc_RatioPhasor_init(struct sig_osc_RatioPhasor* self) {
+    self->phase = 0;
+    self->previousReference = 0.0f;
+    self->cycle = 0;
+    self->period = 1;
+    self->cycleInPeriod = 0;
+    self->correction = 1.0f;
+    self->maxIncrement = 0.5f;
+    self->previousNumerator = 1.0f;
+    self->previousDenominator = 1.0f;
+    self->previousOctaves = 0.0f;
+    self->ratio = 1.0f;
+    self->locksToReference = true;
+}
+
+void sig_osc_RatioPhasor_calculateCoefficient(
+    struct sig_osc_RatioPhasor* self, float glide, float sampleRate) {
+    self->correction = glide > 0.0f ?
+        1.0f - sig_filter_smooth_calculateCoefficient(glide, sampleRate) :
+        1.0f;
+}
+
+void sig_osc_RatioPhasor_setMaxFrequency(struct sig_osc_RatioPhasor* self,
+    float maxFrequency, float sampleRate) {
+    self->maxIncrement = sig_clamp(maxFrequency / sampleRate, 0.0f, 0.5f);
+}
+
+void sig_osc_RatioPhasor_calculateRatio(struct sig_osc_RatioPhasor* self,
+    float numerator, float denominator, float octaves) {
+    self->previousNumerator = numerator;
+    self->previousDenominator = denominator;
+    self->previousOctaves = octaves;
+
+    if (denominator <= 0.0f) {
+        denominator = 1.0f;
+    }
+
+    // Only multiply when shifting by whole octaves.
+    // Dividing can turn a whole umber into a fraction, which would prevent
+    // the phasor from locking.
+    if (octaves == roundf(octaves)) {
+        if (octaves > 0.0f) {
+            numerator = ldexpf(numerator, (int) octaves);
+        } else if (octaves < 0.0f) {
+            denominator = ldexpf(denominator, (int) -octaves);
+        }
+    } else {
+        numerator *= exp2f(octaves);
+    }
+
+    // The period only matters when the denominator is a whole number, but it
+    // can't be 0. 4294967040 is the largest float that fits in a uint32_t.
+    const uint32_t period = denominator >= 1.0f &&
+        denominator <= 4294967040.0f ? (uint32_t) denominator : 1;
+    if (period != self->period) {
+        // The cycle count is negative if the reference has run backward.
+        int64_t remainder = (int64_t) (int32_t) self->cycle %
+            (int64_t) period;
+        self->cycleInPeriod = (uint32_t) (remainder < 0 ?
+            remainder + (int64_t) period : remainder);
+        self->period = period;
+    }
+
+    self->ratio = numerator / denominator;
+    self->locksToReference = numerator == roundf(numerator) &&
+        denominator == roundf(denominator);
+}
+
+extern inline float sig_osc_RatioPhasor_followReference(
+    struct sig_osc_RatioPhasor* self, float reference);
+
+extern inline void sig_osc_RatioPhasor_correctPhase(
+    struct sig_osc_RatioPhasor* self, float reference);
+
+extern inline float sig_osc_RatioPhasor_generate(
+    struct sig_osc_RatioPhasor* self, float reference, float numerator,
+    float denominator, float octaves);
+
+void sig_osc_ClockPhasor_init(struct sig_osc_ClockPhasor* self) {
+    self->phase = 0;
+    self->increment = 0.0f;
+    self->correction = 0.0f;
+    self->correctionRemaining = 0;
+    self->samplesSinceLastPulse = 0;
+    self->hasPulsed = false;
+    self->previousPulse = 0.0f;
+}
+
+extern inline float sig_osc_ClockPhasor_generate(
+    struct sig_osc_ClockPhasor* self, float pulse, float threshold);
+
+void sig_osc_PeakFrequency_init(struct sig_osc_PeakFrequency* self) {
+    self->previousPhase = 0.0f;
+    self->hasPreviousPhase = false;
+    self->peak = 0.0f;
+    self->release = 0.0f;
+}
+
+void sig_osc_PeakFrequency_calculateCoefficient(
+    struct sig_osc_PeakFrequency* self, float release, float sampleRate) {
+    self->release = release > 0.0f ?
+        sig_filter_smooth_calculateCoefficient(release, sampleRate) : 0.0f;
+}
+
+extern inline float sig_osc_PeakFrequency_generate(
+    struct sig_osc_PeakFrequency* self, float phase, float sampleRate);
 
 
 void sig_osc_FastLFSine_init(struct sig_osc_FastLFSine* self,
@@ -794,6 +979,136 @@ float sig_Buffer_readCubic(struct sig_Buffer* self, float idx) {
     return sig_interpolate_cubic(idx, self->samples, self->length);
 }
 
+// Checks that the length is a power of two.
+static bool sig_FFT_isValidLength(size_t length) {
+    return length > 0 && (length & (length - 1)) == 0;
+}
+
+void sig_FFT_init(struct sig_FFT* self, size_t length,
+    float_array_ptr cosines, float_array_ptr sines,
+    struct sig_Status* status) {
+    self->cosines = cosines;
+    self->sines = sines;
+
+    if (!sig_FFT_isValidLength(length)) {
+        self->length = 0;
+        sig_Status_reportResult(status, SIG_ERROR_INVALID_ARGUMENT);
+        return;
+    }
+
+    self->length = length;
+    for (size_t m = 0; m < length / 2; m++) {
+        double angle = 2.0 * 3.14159265358979323846 * (double) m /
+            (double) length;
+        FLOAT_ARRAY(cosines)[m] = (float) cos(angle);
+        FLOAT_ARRAY(sines)[m] = (float) sin(angle);
+    }
+
+    sig_Status_reportResult(status, SIG_RESULT_SUCCESS);
+}
+
+struct sig_FFT* sig_FFT_new(struct sig_Allocator* allocator, size_t length,
+    struct sig_Status* status) {
+    if (!sig_FFT_isValidLength(length)) {
+        sig_Status_reportResult(status, SIG_ERROR_INVALID_ARGUMENT);
+        return NULL;
+    }
+
+    struct sig_FFT* self = sig_MALLOC(allocator, struct sig_FFT);
+    sig_FFT_init(self, length, sig_samples_new(allocator, length / 2),
+        sig_samples_new(allocator, length / 2), status);
+
+    return self;
+}
+
+// Reorders the samples by reversing the bits of each index.
+// This order is required by the transform.
+static void sig_FFT_bitReverse(size_t length, float* SIG_RESTRICT real,
+    float* SIG_RESTRICT imaginary) {
+    size_t j = 0;
+    for (size_t i = 0; i < length - 1; i++) {
+        if (i < j) {
+            float swapReal = real[i];
+            real[i] = real[j];
+            real[j] = swapReal;
+            float swapImaginary = imaginary[i];
+            imaginary[i] = imaginary[j];
+            imaginary[j] = swapImaginary;
+        }
+
+        size_t bit = length >> 1;
+        while (j & bit) {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j |= bit;
+    }
+}
+
+// A direction of -1.0 is the forward transform, and 1.0 is the inverse.
+static void sig_FFT_transform(struct sig_FFT* self,
+    float_array_ptr SIG_RESTRICT realIn,
+    float_array_ptr SIG_RESTRICT imaginaryIn, float direction) {
+    const size_t length = self->length;
+    if (length < 2) {
+        return;
+    }
+
+    const float* SIG_RESTRICT cosines = FLOAT_ARRAY(self->cosines);
+    const float* SIG_RESTRICT sines = FLOAT_ARRAY(self->sines);
+    float* SIG_RESTRICT real = FLOAT_ARRAY(realIn);
+    float* SIG_RESTRICT imaginary = FLOAT_ARRAY(imaginaryIn);
+
+    sig_FFT_bitReverse(length, real, imaginary);
+
+    for (size_t size = 2; size <= length; size <<= 1) {
+        const size_t half = size >> 1;
+        const size_t twiddleStep = length / size;
+
+        // Working through one group at a time accesses memory in order.
+        for (size_t start = 0; start < length; start += size) {
+            float* SIG_RESTRICT lowerReal = real + start;
+            float* SIG_RESTRICT lowerImaginary = imaginary + start;
+            float* SIG_RESTRICT upperReal = real + start + half;
+            float* SIG_RESTRICT upperImaginary = imaginary + start + half;
+
+            for (size_t j = 0; j < half; j++) {
+                const float twiddleReal = cosines[j * twiddleStep];
+                const float twiddleImaginary = direction *
+                    sines[j * twiddleStep];
+                const float upperR = upperReal[j];
+                const float upperI = upperImaginary[j];
+                const float lowerR = lowerReal[j];
+                const float lowerI = lowerImaginary[j];
+                const float productReal = twiddleReal * upperR -
+                    twiddleImaginary * upperI;
+                const float productImaginary = twiddleReal * upperI +
+                    twiddleImaginary * upperR;
+                upperReal[j] = lowerR - productReal;
+                upperImaginary[j] = lowerI - productImaginary;
+                lowerReal[j] = lowerR + productReal;
+                lowerImaginary[j] = lowerI + productImaginary;
+            }
+        }
+    }
+}
+
+void sig_FFT_forward(struct sig_FFT* self, float_array_ptr SIG_RESTRICT real,
+    float_array_ptr SIG_RESTRICT imaginary) {
+    sig_FFT_transform(self, real, imaginary, -1.0f);
+}
+
+void sig_FFT_inverse(struct sig_FFT* self, float_array_ptr SIG_RESTRICT real,
+    float_array_ptr SIG_RESTRICT imaginary) {
+    sig_FFT_transform(self, real, imaginary, 1.0f);
+}
+
+void sig_FFT_destroy(struct sig_Allocator* allocator, struct sig_FFT* self) {
+    allocator->impl->free(allocator, self->cosines);
+    allocator->impl->free(allocator, self->sines);
+    allocator->impl->free(allocator, self);
+}
+
 void sig_Buffer_addHarmonic(struct sig_Buffer* self,
     struct sig_Buffer* sineTable, size_t harmonic, float gain, float phase) {
     const size_t length = self->length;
@@ -811,18 +1126,36 @@ void sig_Buffer_addHarmonic(struct sig_Buffer* self,
 }
 
 void sig_Buffer_fillWithHarmonics(struct sig_Buffer* self,
-    struct sig_Buffer* sineTable, const struct sig_WaveformShape* shape,
-    size_t numHarmonics, enum sig_HarmonicTaper taper) {
-    const float phase = shape->harmonicPhase;
+    struct sig_FFT* fft, float_array_ptr SIG_RESTRICT imaginary,
+    const struct sig_WaveformShape* shape, size_t numHarmonics,
+    enum sig_HarmonicTaper taper) {
+    const size_t length = self->length;
+    float* SIG_RESTRICT real = FLOAT_ARRAY(self->samples);
+    float* SIG_RESTRICT imag = FLOAT_ARRAY(imaginary);
 
-    sig_Buffer_fillWithSilence(self);
+    // Leave out any harmonics that would alias.
+    const size_t maxHarmonics = length < 2 ? 0 : length / 2 - 1;
+    if (numHarmonics > maxHarmonics) {
+        numHarmonics = maxHarmonics;
+    }
+
+    // A sine starting at phase p (in cycles) is the real part of the inverse
+    // transform of a bin containing sin(2pi * p) - i * cos(2pi * p).
+    const double angle = 2.0 * 3.14159265358979323846 *
+        (double) shape->harmonicPhase;
+    const float binReal = (float) sin(angle);
+    const float binImaginary = (float) -cos(angle);
+
+    sig_fillWithSilence(self->samples, length);
+    sig_fillWithSilence(imaginary, length);
     for (size_t harmonic = 1; harmonic <= numHarmonics; harmonic++) {
         float gain = shape->harmonic(harmonic) *
             sig_waveform_harmonicTaper(taper, harmonic, numHarmonics);
-        if (gain != 0.0f) {
-            sig_Buffer_addHarmonic(self, sineTable, harmonic, gain, phase);
-        }
+        real[harmonic] = gain * binReal;
+        imag[harmonic] = gain * binImaginary;
     }
+
+    sig_FFT_inverse(fft, self->samples, imaginary);
 }
 
 void sig_Buffer_destroy(struct sig_Allocator* allocator,
@@ -858,19 +1191,25 @@ void sig_BufferView_destroy(struct sig_Allocator* allocator,
 }
 
 
+void sig_WavetableBank_init(struct sig_WavetableBank* self,
+    struct sig_Buffer** waves, size_t numTables) {
+    self->waves = waves;
+    self->length = numTables;
+}
+
 struct sig_WavetableBank* sig_WavetableBank_new(
     struct sig_Allocator* allocator,
     size_t numTables, size_t tableLength) {
     struct sig_WavetableBank* self = sig_MALLOC(allocator,
         struct sig_WavetableBank);
-    self->length = numTables;
-
-    self->waves = (struct sig_Buffer**) allocator->impl->malloc(
+    struct sig_Buffer** waves = (struct sig_Buffer**) allocator->impl->malloc(
         allocator, sizeof(struct sig_Buffer*) * numTables);
 
     for (size_t i = 0; i < numTables; i++) {
-        self->waves[i] = sig_Buffer_new(allocator, tableLength);
+        waves[i] = sig_Buffer_new(allocator, tableLength);
     }
+
+    sig_WavetableBank_init(self, waves, numTables);
 
     return self;
 }
@@ -892,37 +1231,64 @@ void sig_WavetableBank_destroy(struct sig_Allocator* allocator,
     self = NULL;
 }
 
-struct sig_AdditiveWavetableBank* sig_AdditiveWavetableBank_new(
-    struct sig_Allocator* allocator, const struct sig_WaveformShape* shapes,
-    size_t numShapes, size_t numLevels, size_t tableLength,
+void sig_AdditiveWavetableBank_init(struct sig_AdditiveWavetableBank* self,
+    const struct sig_WaveformShape* shapes, size_t numShapes,
+    struct sig_WavetableBank** levels, size_t numLevels, size_t tableLength,
     float lowestFrequency, float maxHarmonicFrequency,
-    enum sig_HarmonicTaper taper) {
-    struct sig_AdditiveWavetableBank* self = sig_MALLOC(allocator,
-        struct sig_AdditiveWavetableBank);
-    self->shapes = (struct sig_WaveformShape*) allocator->impl->malloc(
-        allocator, sizeof(struct sig_WaveformShape) * numShapes);
-    for (size_t i = 0; i < numShapes; i++) {
-        self->shapes[i] = shapes[i];
-    }
+    enum sig_HarmonicTaper taper, struct sig_FFT* fft,
+    float_array_ptr SIG_RESTRICT imaginary, struct sig_Status* status) {
+    self->shapes = shapes;
     self->numShapes = numShapes;
+    self->levels = levels;
     self->numLevels = numLevels;
     self->tableLength = tableLength;
     self->lowestFrequency = lowestFrequency;
     self->maxHarmonicFrequency = maxHarmonicFrequency;
     self->taper = taper;
-    self->levels = (struct sig_WavetableBank**) allocator->impl->malloc(
-        allocator, sizeof(struct sig_WavetableBank*) * numLevels);
 
+    if (!sig_FFT_isValidLength(tableLength)) {
+        sig_Status_reportResult(status, SIG_ERROR_INVALID_ARGUMENT);
+        return;
+    }
+
+    sig_AdditiveWavetableBank_fill(self, fft, imaginary);
+    sig_Status_reportResult(status, SIG_RESULT_SUCCESS);
+}
+
+struct sig_AdditiveWavetableBank* sig_AdditiveWavetableBank_new(
+    struct sig_Allocator* allocator, const struct sig_WaveformShape* shapes,
+    size_t numShapes, size_t numLevels, size_t tableLength,
+    float lowestFrequency, float maxHarmonicFrequency,
+    enum sig_HarmonicTaper taper, struct sig_Status* status) {
+    if (!sig_FFT_isValidLength(tableLength)) {
+        sig_Status_reportResult(status, SIG_ERROR_INVALID_ARGUMENT);
+        return NULL;
+    }
+
+    struct sig_AdditiveWavetableBank* self = sig_MALLOC(allocator,
+        struct sig_AdditiveWavetableBank);
+    struct sig_WaveformShape* shapesCopy = (struct sig_WaveformShape*)
+        allocator->impl->malloc(allocator,
+            sizeof(struct sig_WaveformShape) * numShapes);
+    for (size_t i = 0; i < numShapes; i++) {
+        shapesCopy[i] = shapes[i];
+    }
+
+    struct sig_WavetableBank** levels = (struct sig_WavetableBank**)
+        allocator->impl->malloc(allocator,
+            sizeof(struct sig_WavetableBank*) * numLevels);
     for (size_t level = 0; level < numLevels; level++) {
-        self->levels[level] = sig_WavetableBank_new(allocator, numShapes,
+        levels[level] = sig_WavetableBank_new(allocator, numShapes,
             tableLength);
     }
 
-    struct sig_Buffer* sineTable = sig_Buffer_new(allocator, tableLength);
-    sig_Buffer_fillWithWaveform(sineTable, sig_waveform_sine,
-        (float) tableLength, 0.0f, 1.0f);
-    sig_AdditiveWavetableBank_fill(self, sineTable);
-    sig_Buffer_destroy(allocator, sineTable);
+    struct sig_FFT* fft = sig_FFT_new(allocator, tableLength, status);
+    float_array_ptr imaginary = sig_samples_new(allocator, tableLength);
+    sig_AdditiveWavetableBank_init(self, shapesCopy, numShapes, levels,
+        numLevels, tableLength, lowestFrequency, maxHarmonicFrequency, taper,
+        fft, imaginary, status);
+    allocator->impl->free(allocator, imaginary);
+    sig_FFT_destroy(allocator, fft);
 
     return self;
 }
@@ -942,13 +1308,15 @@ size_t sig_AdditiveWavetableBank_numHarmonics(
 }
 
 void sig_AdditiveWavetableBank_fill(
-    struct sig_AdditiveWavetableBank* self, struct sig_Buffer* sineTable) {
+    struct sig_AdditiveWavetableBank* self, struct sig_FFT* fft,
+    float_array_ptr SIG_RESTRICT imaginary) {
     for (size_t level = 0; level < self->numLevels; level++) {
         size_t numHarmonics = sig_AdditiveWavetableBank_numHarmonics(self,
             level);
         for (size_t shape = 0; shape < self->numShapes; shape++) {
             sig_Buffer_fillWithHarmonics(self->levels[level]->waves[shape],
-                sineTable, &self->shapes[shape], numHarmonics, self->taper);
+                fft, imaginary, &self->shapes[shape], numHarmonics,
+                self->taper);
         }
     }
 }
@@ -969,7 +1337,7 @@ void sig_AdditiveWavetableBank_destroy(struct sig_Allocator* allocator,
 
     allocator->impl->free(allocator, self->levels);
     self->levels = NULL;
-    allocator->impl->free(allocator, self->shapes);
+    allocator->impl->free(allocator, (void*) self->shapes);
     self->shapes = NULL;
     allocator->impl->free(allocator, self);
 }
@@ -1324,6 +1692,43 @@ void sig_dsp_Clamp_generate(void* signal) {
 
 void sig_dsp_Clamp_destroy(struct sig_Allocator* allocator,
     struct sig_dsp_Clamp* self) {
+    sig_dsp_Signal_SingleMonoOutput_destroyAudioBlocks(allocator,
+        &self->outputs);
+    sig_dsp_Signal_destroy(allocator, (void*) self);
+}
+
+struct sig_dsp_Detent* sig_dsp_Detent_new(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context) {
+    struct sig_dsp_Detent* self = sig_MALLOC(allocator, struct sig_dsp_Detent);
+    sig_dsp_Detent_init(self, context);
+    sig_dsp_Signal_SingleMonoOutput_newAudioBlocks(allocator,
+        context->audioSettings, &self->outputs);
+
+    return self;
+}
+
+void sig_dsp_Detent_init(struct sig_dsp_Detent* self,
+    struct sig_SignalContext* context) {
+    sig_dsp_Signal_init(self, context, *sig_dsp_Detent_generate);
+    self->parameters.tolerance = 0.0f;
+
+    sig_CONNECT_TO_SILENCE(self, source, context);
+}
+
+void sig_dsp_Detent_generate(void* signal) {
+    struct sig_dsp_Detent* self = (struct sig_dsp_Detent*) signal;
+    const size_t blockSize = self->signal.audioSettings->blockSize;
+    const float tolerance = self->parameters.tolerance;
+    const float* SIG_RESTRICT source = FLOAT_ARRAY(self->inputs.source);
+    float* SIG_RESTRICT out = FLOAT_ARRAY(self->outputs.main);
+
+    for (size_t i = 0; i < blockSize; i++) {
+        out[i] = sig_detent(source[i], tolerance);
+    }
+}
+
+void sig_dsp_Detent_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_Detent* self) {
     sig_dsp_Signal_SingleMonoOutput_destroyAudioBlocks(allocator,
         &self->outputs);
     sig_dsp_Signal_destroy(allocator, (void*) self);
@@ -1707,41 +2112,49 @@ void sig_dsp_GatedTimer_generate(void* signal) {
     const float* SIG_RESTRICT gateIn = FLOAT_ARRAY(self->inputs.gate);
     const float* SIG_RESTRICT loopIn = FLOAT_ARRAY(self->inputs.loop);
 
+    uint32_t timer = self->timer;
+    bool hasFired = self->hasFired;
+    float prevGate = self->prevGate;
+
     for (size_t i = 0; i < blockSize; i++) {
         // TODO: MSVC compiler warning loss of precision.
-        unsigned long durationSamps = (unsigned long)
+        uint32_t durationSamps = (uint32_t)
             (durationIn[i] *
             sampleRate);
         float gate = gateIn[i];
 
         if (gate > 0.0f) {
             // Gate is open.
-            if (!self->hasFired ||
+            if (!hasFired ||
                 loopIn[i] > 0.0f) {
-                self->timer++;
+                timer++;
             }
 
-            if (self->timer >= durationSamps) {
+            if (timer >= durationSamps) {
                 // We reached the duration time.
                 out[i] = 1.0f;
 
                 // Reset the timer counter and note
                 // that we've already fired while
                 // this gate was open.
-                self->timer = 0;
-                self->hasFired = true;
+                timer = 0;
+                hasFired = true;
 
                 continue;
             }
-        } else if (gate <= 0.0f && self->prevGate > 0.0f) {
+        } else if (gate <= 0.0f && prevGate > 0.0f) {
             // Gate just closed. Reset all timer state.
-            self->timer = 0;
-            self->hasFired = false;
+            timer = 0;
+            hasFired = false;
         }
 
         out[i] = 0.0f;
-        self->prevGate = gate;
+        prevGate = gate;
     }
+
+    self->timer = timer;
+    self->hasFired = hasFired;
+    self->prevGate = prevGate;
 }
 
 void sig_dsp_GatedTimer_destroy(struct sig_Allocator* allocator,
@@ -1789,51 +2202,61 @@ void sig_dsp_TimedTriggerCounter_generate(void* signal) {
     const float* SIG_RESTRICT durationIn = FLOAT_ARRAY(self->inputs.duration);
     const float* SIG_RESTRICT countIn = FLOAT_ARRAY(self->inputs.count);
 
+    int32_t numTriggers = self->numTriggers;
+    int32_t timer = self->timer;
+    bool isTimerActive = self->isTimerActive;
+    float previousSource = self->previousSource;
+
     for (size_t i = 0; i < blockSize; i++) {
         float source = sourceIn[i];
         float outputSample = 0.0f;
 
-        if (source > 0.0f && self->previousSource == 0.0f) {
+        if (source > 0.0f && previousSource == 0.0f) {
             // Received the rising edge of a trigger.
-            if (!self->isTimerActive) {
+            if (!isTimerActive) {
                 // It's the first trigger,
                 // so start the timer.
-                self->isTimerActive = true;
+                isTimerActive = true;
             }
         }
 
-        if (self->isTimerActive) {
+        if (isTimerActive) {
             // The timer is running.
-            if (source <= 0.0f && self->previousSource > 0.0f) {
+            if (source <= 0.0f && previousSource > 0.0f) {
                 // Received the falling edge of a trigger,
                 // so count it.
-                self->numTriggers++;
+                numTriggers++;
             }
 
-            self->timer++;
+            timer++;
 
             // Truncate the duration to the nearest sample.
-            long durSamps = (long) (durationIn[i] *
+            int32_t durSamps = (int32_t) (durationIn[i] *
                 sampleRate);
 
-            if (self->timer >= durSamps) {
+            if (timer >= durSamps) {
                 // Time's up.
                 // Fire a trigger if we've the right number of
                 // incoming triggers, otherwise just reset.
-                if (self->numTriggers ==
-                    (int) countIn[i]) {
+                if (numTriggers ==
+                    (int32_t) countIn[i]) {
                     outputSample = 1.0f;
                 }
 
-                self->isTimerActive = false;
-                self->numTriggers = 0;
-                self->timer = 0;
+                isTimerActive = false;
+                numTriggers = 0;
+                timer = 0;
             }
         }
 
-        self->previousSource = source;
+        previousSource = source;
         out[i] = outputSample;
     }
+
+    self->numTriggers = numTriggers;
+    self->timer = timer;
+    self->isTimerActive = isTimerActive;
+    self->previousSource = previousSource;
 }
 
 void sig_dsp_TimedTriggerCounter_destroy(
@@ -1875,17 +2298,24 @@ void sig_dsp_ToggleGate_generate(void* signal) {
     const size_t blockSize = self->signal.audioSettings->blockSize;
     float* SIG_RESTRICT out = FLOAT_ARRAY(self->outputs.main);
     const float* SIG_RESTRICT trigger = FLOAT_ARRAY(self->inputs.trigger);
+
+    bool isGateOpen = self->isGateOpen;
+    float prevTrig = self->prevTrig;
+
     for (size_t i = 0; i < blockSize; i++) {
         float trig = trigger[i];
-        if (trig > 0.0f && self->prevTrig <= 0.0f) {
+        if (trig > 0.0f && prevTrig <= 0.0f) {
             // Received a trigger, toggle the gate.
-            self->isGateOpen = !self->isGateOpen;
+            isGateOpen = !isGateOpen;
         }
 
-        out[i] = (float) self->isGateOpen;
+        out[i] = (float) isGateOpen;
 
-        self->prevTrig = trig;
+        prevTrig = trig;
     }
+
+    self->isGateOpen = isGateOpen;
+    self->prevTrig = prevTrig;
 }
 
 void sig_dsp_ToggleGate_destroy(
@@ -1972,9 +2402,11 @@ void sig_dsp_SineOscillator_generate(void* signal) {
     float* SIG_RESTRICT mainOutput = FLOAT_ARRAY(self->outputs.main);
     float* SIG_RESTRICT eocOutput = FLOAT_ARRAY(self->outputs.eoc);
 
+    uint32_t phaseAccumulator = self->state.phaseAccumulator;
+
     for (size_t i = 0; i < blockSize; i++) {
-        float modulatedPhase = self->state.phaseAccumulator +
-            phaseOffset[i];
+        float modulatedPhase = sig_osc_Oscillator_normalizedPhase(
+            phaseAccumulator) + phaseOffset[i];
         float eoc = sig_osc_Oscillator_eoc(modulatedPhase);
         modulatedPhase = sig_osc_Oscillator_wrapPhase(modulatedPhase);
 
@@ -1985,9 +2417,11 @@ void sig_dsp_SineOscillator_generate(void* signal) {
         mainOutput[i] = scaledSample;
         eocOutput[i] = eoc;
 
-        sig_osc_Oscillator_accumulatePhase(&self->state.phaseAccumulator,
+        sig_osc_Oscillator_accumulatePhase(&phaseAccumulator,
             frequency[i], sampleRate);
     }
+
+    self->state.phaseAccumulator = phaseAccumulator;
 }
 
 
@@ -2025,13 +2459,17 @@ void sig_dsp_FastLFSineOscillator_generate(void* signal) {
     const float* SIG_RESTRICT add = FLOAT_ARRAY(self->inputs.add);
     float* SIG_RESTRICT mainOutput = FLOAT_ARRAY(self->outputs.main);
 
+    struct sig_osc_FastLFSine state = self->state;
+
     for (size_t i = 0; i < blockSize; i++) {
-        sig_osc_FastLFSine_setFrequencyFast(&self->state, frequency[i]);
-        sig_osc_FastLFSine_generate(&self->state);
-        float sample = self->state.sinZ;
+        sig_osc_FastLFSine_setFrequencyFast(&state, frequency[i]);
+        sig_osc_FastLFSine_generate(&state);
+        float sample = state.sinZ;
         float scaledSample = sample * mul[i] + add[i];
         mainOutput[i] = scaledSample;
     }
+
+    self->state = state;
 }
 
 void sig_dsp_FastLFSineOscillator_destroy(
@@ -2067,9 +2505,11 @@ void sig_dsp_LFTriangle_generate(void* signal) {
     float* SIG_RESTRICT mainOutput = FLOAT_ARRAY(self->outputs.main);
     float* SIG_RESTRICT eocOutput = FLOAT_ARRAY(self->outputs.eoc);
 
+    uint32_t phaseAccumulator = self->state.phaseAccumulator;
+
     for (size_t i = 0; i < blockSize; i++) {
-        float modulatedPhase = self->state.phaseAccumulator +
-            phaseOffset[i];
+        float modulatedPhase = sig_osc_Oscillator_normalizedPhase(
+            phaseAccumulator) + phaseOffset[i];
         float eoc = sig_osc_Oscillator_eoc(modulatedPhase);
         modulatedPhase = sig_osc_Oscillator_wrapPhase(modulatedPhase) *
             sig_TWOPI;
@@ -2080,9 +2520,11 @@ void sig_dsp_LFTriangle_generate(void* signal) {
 
         mainOutput[i] = scaledSample;
         eocOutput[i] = eoc;
-        sig_osc_Oscillator_accumulatePhase(&self->state.phaseAccumulator,
+        sig_osc_Oscillator_accumulatePhase(&phaseAccumulator,
             frequency[i], sampleRate);
     }
+
+    self->state.phaseAccumulator = phaseAccumulator;
 }
 
 void sig_dsp_LFTriangle_destroy(struct sig_Allocator* allocator,
@@ -2132,13 +2574,17 @@ void sig_dsp_WavetableOscillator_generate(void* signal) {
     // it is been updated by the user.
     self->state.wavetable = self->wavetable;
 
+    struct sig_osc_Wavetable state = self->state;
+
     for (size_t i = 0; i < blockSize; i++) {
-        float sample = sig_osc_Wavetable_generate(&self->state,
+        float sample = sig_osc_Wavetable_generate(&state,
             frequency[i], phaseOffset[i], sampleRate, &eocOutput[i]);
         float scaledSample = sample * mul[i] + add[i];
 
         mainOutput[i] = scaledSample;
     }
+
+    self->state = state;
 }
 
 void sig_dsp_WavetableOscillator_destroy(
@@ -2190,14 +2636,19 @@ extern inline void sig_dsp_WavetableBankOscillator_generate(
     const float* SIG_RESTRICT add = FLOAT_ARRAY(self->inputs.add);
     float* SIG_RESTRICT eocOutput = FLOAT_ARRAY(self->outputs.eoc);
     float* SIG_RESTRICT mainOutput = FLOAT_ARRAY(self->outputs.main);
+
+    struct sig_osc_WavetableBank state = self->state;
+
     for (size_t i = 0; i < blockSize; i++) {
-        float sample = sig_osc_WavetableBank_generate(&self->state,
+        float sample = sig_osc_WavetableBank_generate(&state,
             frequency[i], phaseOffset[i], tableIndex[i], sampleRate,
             &eocOutput[i]);
         float scaledSample = sample * mul[i] + add[i];
 
         mainOutput[i] = scaledSample;
     }
+
+    self->state = state;
 }
 
 void sig_dsp_WavetableBankOscillator_destroy(
@@ -2253,12 +2704,16 @@ extern inline void sig_dsp_AdditiveWavetableBankOscillator_generate(
     // so they have to be read on every block.
     self->state.wavetables = self->wavetables;
 
+    struct sig_osc_AdditiveWavetableBank state = self->state;
+
     for (size_t i = 0; i < blockSize; i++) {
-        float sample = sig_osc_AdditiveWavetableBank_generate(&self->state,
+        float sample = sig_osc_AdditiveWavetableBank_generate(&state,
             frequency[i], phaseOffset[i], tableIndex[i], sampleRate,
             &eocOutput[i]);
         mainOutput[i] = sample * mul[i] + add[i];
     }
+
+    self->state = state;
 }
 
 void sig_dsp_AdditiveWavetableBankOscillator_destroy(
@@ -2266,6 +2721,306 @@ void sig_dsp_AdditiveWavetableBankOscillator_destroy(
     struct sig_dsp_AdditiveWavetableBankOscillator* self) {
     sig_dsp_Oscillator_Outputs_destroyAudioBlocks(allocator, &self->outputs);
     sig_dsp_Signal_destroy(allocator, (void*) self);
+}
+
+struct sig_dsp_Phasor* sig_dsp_Phasor_new(struct sig_Allocator* allocator,
+    struct sig_SignalContext* context) {
+    struct sig_dsp_Phasor* self = sig_MALLOC(allocator, struct sig_dsp_Phasor);
+    sig_dsp_Phasor_init(self, context);
+    sig_dsp_Signal_SingleMonoOutput_newAudioBlocks(allocator,
+        context->audioSettings, &self->outputs);
+
+    return self;
+}
+
+void sig_dsp_Phasor_init(struct sig_dsp_Phasor* self,
+    struct sig_SignalContext* context) {
+    sig_dsp_Signal_init(self, context, *sig_dsp_Phasor_generate);
+    sig_osc_Oscillator_init(&self->state);
+
+    sig_CONNECT_TO_SILENCE(self, frequency, context);
+}
+
+void sig_dsp_Phasor_generate(void* signal) {
+    struct sig_dsp_Phasor* self = (struct sig_dsp_Phasor*) signal;
+    const size_t blockSize = self->signal.audioSettings->blockSize;
+    const float sampleRate = self->signal.audioSettings->sampleRate;
+    const float* SIG_RESTRICT frequency = FLOAT_ARRAY(self->inputs.frequency);
+    float* SIG_RESTRICT out = FLOAT_ARRAY(self->outputs.main);
+    uint32_t phaseAccumulator = self->state.phaseAccumulator;
+
+    for (size_t i = 0; i < blockSize; i++) {
+        out[i] = sig_osc_Oscillator_normalizedPhase(phaseAccumulator);
+        sig_osc_Oscillator_accumulatePhase(&phaseAccumulator, frequency[i],
+            sampleRate);
+    }
+
+    self->state.phaseAccumulator = phaseAccumulator;
+}
+
+void sig_dsp_Phasor_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_Phasor* self) {
+    sig_dsp_Signal_SingleMonoOutput_destroyAudioBlocks(allocator,
+        &self->outputs);
+    sig_dsp_Signal_destroy(allocator, self);
+}
+
+struct sig_dsp_RatioPhasor* sig_dsp_RatioPhasor_new(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context) {
+    struct sig_dsp_RatioPhasor* self = sig_MALLOC(allocator,
+        struct sig_dsp_RatioPhasor);
+    sig_dsp_RatioPhasor_init(self, context);
+    sig_dsp_Signal_SingleMonoOutput_newAudioBlocks(allocator,
+        context->audioSettings, &self->outputs);
+
+    return self;
+}
+
+void sig_dsp_RatioPhasor_init(struct sig_dsp_RatioPhasor* self,
+    struct sig_SignalContext* context) {
+    sig_dsp_Signal_init(self, context, *sig_dsp_RatioPhasor_generate);
+    sig_osc_RatioPhasor_init(&self->state);
+    self->parameters.glide = 0.0f;
+    self->previousGlide = 0.0f;
+    self->parameters.maxFrequency = self->signal.audioSettings->sampleRate *
+        0.5f;
+    self->previousMaxFrequency = self->parameters.maxFrequency;
+
+    sig_CONNECT_TO_SILENCE(self, reference, context);
+    sig_CONNECT_TO_UNITY(self, numerator, context);
+    sig_CONNECT_TO_UNITY(self, denominator, context);
+    sig_CONNECT_TO_SILENCE(self, octaves, context);
+}
+
+void sig_dsp_RatioPhasor_generate(void* signal) {
+    struct sig_dsp_RatioPhasor* self = (struct sig_dsp_RatioPhasor*) signal;
+    const size_t blockSize = self->signal.audioSettings->blockSize;
+    const float sampleRate = self->signal.audioSettings->sampleRate;
+    const float glide = self->parameters.glide;
+    const float maxFrequency = self->parameters.maxFrequency;
+    const float* SIG_RESTRICT reference = FLOAT_ARRAY(self->inputs.reference);
+    const float* SIG_RESTRICT numerator = FLOAT_ARRAY(self->inputs.numerator);
+    const float* SIG_RESTRICT denominator = FLOAT_ARRAY(
+        self->inputs.denominator);
+    const float* SIG_RESTRICT octaves = FLOAT_ARRAY(self->inputs.octaves);
+    float* SIG_RESTRICT out = FLOAT_ARRAY(self->outputs.main);
+
+    if (glide != self->previousGlide) {
+        sig_osc_RatioPhasor_calculateCoefficient(&self->state, glide,
+            sampleRate);
+        self->previousGlide = glide;
+    }
+
+    if (maxFrequency != self->previousMaxFrequency) {
+        sig_osc_RatioPhasor_setMaxFrequency(&self->state, maxFrequency,
+            sampleRate);
+        self->previousMaxFrequency = maxFrequency;
+    }
+
+    struct sig_osc_RatioPhasor state = self->state;
+
+    for (size_t i = 0; i < blockSize; i++) {
+        out[i] = sig_osc_RatioPhasor_generate(&state, reference[i],
+            numerator[i], denominator[i], octaves[i]);
+    }
+
+    self->state = state;
+}
+
+void sig_dsp_RatioPhasor_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_RatioPhasor* self) {
+    sig_dsp_Signal_SingleMonoOutput_destroyAudioBlocks(allocator,
+        &self->outputs);
+    sig_dsp_Signal_destroy(allocator, self);
+}
+
+struct sig_dsp_WavetableReader* sig_dsp_WavetableReader_new(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context) {
+    struct sig_dsp_WavetableReader* self = sig_MALLOC(allocator,
+        struct sig_dsp_WavetableReader);
+    sig_dsp_WavetableReader_init(self, context);
+    sig_dsp_Signal_SingleMonoOutput_newAudioBlocks(allocator,
+        context->audioSettings, &self->outputs);
+
+    return self;
+}
+
+void sig_dsp_WavetableReader_init(struct sig_dsp_WavetableReader* self,
+    struct sig_SignalContext* context) {
+    sig_dsp_Signal_init(self, context, *sig_dsp_WavetableReader_generate);
+    self->wavetable = NULL;
+
+    sig_CONNECT_TO_SILENCE(self, phase, context);
+    sig_CONNECT_TO_SILENCE(self, phaseOffset, context);
+    sig_CONNECT_TO_UNITY(self, mul, context);
+    sig_CONNECT_TO_SILENCE(self, add, context);
+}
+
+void sig_dsp_WavetableReader_generate(void* signal) {
+    struct sig_dsp_WavetableReader* self =
+        (struct sig_dsp_WavetableReader*) signal;
+    const size_t blockSize = self->signal.audioSettings->blockSize;
+    struct sig_Buffer* wavetable = self->wavetable;
+    const float* SIG_RESTRICT phase = FLOAT_ARRAY(self->inputs.phase);
+    const float* SIG_RESTRICT phaseOffset = FLOAT_ARRAY(
+        self->inputs.phaseOffset);
+    const float* SIG_RESTRICT mul = FLOAT_ARRAY(self->inputs.mul);
+    const float* SIG_RESTRICT add = FLOAT_ARRAY(self->inputs.add);
+    float* SIG_RESTRICT out = FLOAT_ARRAY(self->outputs.main);
+
+    for (size_t i = 0; i < blockSize; i++) {
+        float readPhase = sig_osc_Oscillator_wrapPhase(
+            phase[i] + phaseOffset[i]);
+        out[i] = sig_Buffer_readLinearAtPhase(wavetable, readPhase) * mul[i] +
+            add[i];
+    }
+}
+
+void sig_dsp_WavetableReader_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_WavetableReader* self) {
+    sig_dsp_Signal_SingleMonoOutput_destroyAudioBlocks(allocator,
+        &self->outputs);
+    sig_dsp_Signal_destroy(allocator, self);
+}
+
+struct sig_dsp_WavetableBankReader* sig_dsp_WavetableBankReader_new(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context) {
+    struct sig_dsp_WavetableBankReader* self = sig_MALLOC(allocator,
+        struct sig_dsp_WavetableBankReader);
+    sig_dsp_WavetableBankReader_init(self, context);
+    sig_dsp_Signal_SingleMonoOutput_newAudioBlocks(allocator,
+        context->audioSettings, &self->outputs);
+
+    return self;
+}
+
+void sig_dsp_WavetableBankReader_init(struct sig_dsp_WavetableBankReader* self,
+    struct sig_SignalContext* context) {
+    sig_dsp_Signal_init(self, context, *sig_dsp_WavetableBankReader_generate);
+    self->wavetables = NULL;
+
+    sig_CONNECT_TO_SILENCE(self, phase, context);
+    sig_CONNECT_TO_SILENCE(self, phaseOffset, context);
+    sig_CONNECT_TO_SILENCE(self, tableIndex, context);
+    sig_CONNECT_TO_UNITY(self, mul, context);
+    sig_CONNECT_TO_SILENCE(self, add, context);
+}
+
+void sig_dsp_WavetableBankReader_generate(void* signal) {
+    struct sig_dsp_WavetableBankReader* self =
+        (struct sig_dsp_WavetableBankReader*) signal;
+    const size_t blockSize = self->signal.audioSettings->blockSize;
+    struct sig_WavetableBank* wavetables = self->wavetables;
+    const float numTables = (float) wavetables->length;
+    const float* SIG_RESTRICT phase = FLOAT_ARRAY(self->inputs.phase);
+    const float* SIG_RESTRICT phaseOffset = FLOAT_ARRAY(
+        self->inputs.phaseOffset);
+    const float* SIG_RESTRICT tableIndex = FLOAT_ARRAY(
+        self->inputs.tableIndex);
+    const float* SIG_RESTRICT mul = FLOAT_ARRAY(self->inputs.mul);
+    const float* SIG_RESTRICT add = FLOAT_ARRAY(self->inputs.add);
+    float* SIG_RESTRICT out = FLOAT_ARRAY(self->outputs.main);
+
+    for (size_t i = 0; i < blockSize; i++) {
+        float readPhase = sig_osc_Oscillator_wrapPhase(
+            phase[i] + phaseOffset[i]);
+        float sample = sig_WavetableBank_readLinearAtPhase(wavetables,
+            tableIndex[i] * numTables, readPhase);
+        out[i] = sample * mul[i] + add[i];
+    }
+}
+
+void sig_dsp_WavetableBankReader_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_WavetableBankReader* self) {
+    sig_dsp_Signal_SingleMonoOutput_destroyAudioBlocks(allocator,
+        &self->outputs);
+    sig_dsp_Signal_destroy(allocator, self);
+}
+
+struct sig_dsp_AdditiveWavetableBankReader*
+    sig_dsp_AdditiveWavetableBankReader_new(struct sig_Allocator* allocator,
+    struct sig_SignalContext* context) {
+    struct sig_dsp_AdditiveWavetableBankReader* self = sig_MALLOC(allocator,
+        struct sig_dsp_AdditiveWavetableBankReader);
+    sig_dsp_AdditiveWavetableBankReader_init(self, context);
+    sig_dsp_Signal_SingleMonoOutput_newAudioBlocks(allocator,
+        context->audioSettings, &self->outputs);
+
+    return self;
+}
+
+void sig_dsp_AdditiveWavetableBankReader_init(
+    struct sig_dsp_AdditiveWavetableBankReader* self,
+    struct sig_SignalContext* context) {
+    sig_dsp_Signal_init(self, context,
+        *sig_dsp_AdditiveWavetableBankReader_generate);
+    self->wavetables = NULL;
+    sig_osc_AdditiveWavetableBank_init(&self->state, self->wavetables);
+    self->parameters.peakRelease = 0.0f;
+    sig_osc_PeakFrequency_init(&self->peakFrequency);
+    self->previousPeakRelease = 0.0f;
+    self->levelFrequency = 0.0f;
+
+    sig_CONNECT_TO_SILENCE(self, phase, context);
+    sig_CONNECT_TO_SILENCE(self, phaseOffset, context);
+    sig_CONNECT_TO_SILENCE(self, tableIndex, context);
+    sig_CONNECT_TO_UNITY(self, mul, context);
+    sig_CONNECT_TO_SILENCE(self, add, context);
+}
+
+void sig_dsp_AdditiveWavetableBankReader_generate(void* signal) {
+    struct sig_dsp_AdditiveWavetableBankReader* self =
+        (struct sig_dsp_AdditiveWavetableBankReader*) signal;
+    const size_t blockSize = self->signal.audioSettings->blockSize;
+    const float sampleRate = self->signal.audioSettings->sampleRate;
+    const float peakRelease = self->parameters.peakRelease;
+    const float* SIG_RESTRICT phase = FLOAT_ARRAY(self->inputs.phase);
+    const float* SIG_RESTRICT phaseOffset = FLOAT_ARRAY(
+        self->inputs.phaseOffset);
+    const float* SIG_RESTRICT tableIndex = FLOAT_ARRAY(
+        self->inputs.tableIndex);
+    const float* SIG_RESTRICT mul = FLOAT_ARRAY(self->inputs.mul);
+    const float* SIG_RESTRICT add = FLOAT_ARRAY(self->inputs.add);
+    float* SIG_RESTRICT out = FLOAT_ARRAY(self->outputs.main);
+
+    if (peakRelease != self->previousPeakRelease) {
+        sig_osc_PeakFrequency_calculateCoefficient(&self->peakFrequency,
+            peakRelease, sampleRate);
+        self->previousPeakRelease = peakRelease;
+    }
+
+    // The wavetables are assigned after construction and can be changed,
+    // so they have to be read on every block.
+    struct sig_osc_AdditiveWavetableBank state = self->state;
+    state.wavetables = self->wavetables;
+    struct sig_osc_PeakFrequency peakFrequency = self->peakFrequency;
+    float levelFrequency = self->levelFrequency;
+
+    for (size_t i = 0; i < blockSize; i++) {
+        float readPhase = sig_osc_Oscillator_wrapPhase(
+            phase[i] + phaseOffset[i]);
+        float peak = sig_osc_PeakFrequency_generate(&peakFrequency,
+            readPhase, sampleRate);
+        if (peak > levelFrequency * 1.01f || peak < levelFrequency * 0.99f) {
+            levelFrequency = peak;
+        }
+
+        float sample = sig_osc_AdditiveWavetableBank_readAtPhase(&state,
+            levelFrequency, readPhase, tableIndex[i]);
+        out[i] = sample * mul[i] + add[i];
+    }
+
+    self->state = state;
+    self->peakFrequency = peakFrequency;
+    self->levelFrequency = levelFrequency;
+}
+
+void sig_dsp_AdditiveWavetableBankReader_destroy(
+    struct sig_Allocator* allocator,
+    struct sig_dsp_AdditiveWavetableBankReader* self) {
+    sig_dsp_Signal_SingleMonoOutput_destroyAudioBlocks(allocator,
+        &self->outputs);
+    sig_dsp_Signal_destroy(allocator, self);
 }
 
 
@@ -2361,12 +3116,13 @@ void sig_dsp_DCBlock_generate(void* signal) {
     const size_t blockSize = self->signal.audioSettings->blockSize;
     float* SIG_RESTRICT out = FLOAT_ARRAY(self->outputs.main);
     const float* SIG_RESTRICT in = FLOAT_ARRAY(self->inputs.source);
-    for (size_t i = 0; i < blockSize; i++) {
-        float outputSample = sig_filter_DCBlock_generate(&self->state,
-            in[i]);
+    struct sig_filter_DCBlock state = self->state;
 
-        out[i] = outputSample;
+    for (size_t i = 0; i < blockSize; i++) {
+        out[i] = sig_filter_DCBlock_generate(&state, in[i]);
     }
+
+    self->state = state;
 }
 
 void sig_dsp_DCBlock_destroy(struct sig_Allocator* allocator,
@@ -2427,20 +3183,28 @@ void sig_dsp_OnePole_generate(void* signal) {
     float* SIG_RESTRICT out = FLOAT_ARRAY(self->outputs.main);
     const float* SIG_RESTRICT in = FLOAT_ARRAY(self->inputs.source);
     const float* SIG_RESTRICT freqIn = FLOAT_ARRAY(self->inputs.frequency);
+
     float previousSample = self->previousSample;
+    float previousFrequency = self->previousFrequency;
+    bool hasModeChanged = self->previousMode != self->parameters.mode;
+    float b0 = self->b0;
+    float a1 = self->a1;
+
     for (size_t i = 0; i < blockSize; i++) {
         float frequency = freqIn[i];
-        if (self->previousFrequency != frequency ||
-            self->previousMode != self->parameters.mode) {
+        if (previousFrequency != frequency || hasModeChanged) {
             sig_dsp_OnePole_recalculateCoefficients(self, frequency);
+            previousFrequency = frequency;
+            hasModeChanged = false;
+            b0 = self->b0;
+            a1 = self->a1;
         }
 
-        float sample = sig_filter_onepole(in[i],
-            previousSample, self->b0, self->a1);
+        float sample = sig_filter_onepole(in[i], previousSample, b0, a1);
         out[i] = sample;
         previousSample = sample;
-
     }
+
     self->previousSample = previousSample;
 }
 
@@ -2614,21 +3378,29 @@ void sig_dsp_Dust_generate(void* signal) {
     float* SIG_RESTRICT out = FLOAT_ARRAY(self->outputs.main);
     const float* SIG_RESTRICT densityIn = FLOAT_ARRAY(self->inputs.density);
 
+    float previousDensity = self->previousDensity;
+    float threshold = self->threshold;
+    float scale = self->scale;
+
     for (size_t i = 0; i < blockSize; i++) {
         float density = densityIn[i];
 
-        if (density != self->previousDensity) {
-            self->previousDensity = density;
-            self->threshold = density * self->sampleDuration;
-            self->scale = self->threshold > 0.0f ?
-                scaleDiv / self->threshold : 0.0f;
+        if (density != previousDensity) {
+            previousDensity = density;
+            threshold = density * self->sampleDuration;
+            scale = threshold > 0.0f ?
+                scaleDiv / threshold : 0.0f;
         }
 
         float rand = sig_randf();
-        float val = rand < self->threshold ?
-            rand * self->scale - scaleSub : 0.0f;
+        float val = rand < threshold ?
+            rand * scale - scaleSub : 0.0f;
         out[i] = val;
     }
+
+    self->previousDensity = previousDensity;
+    self->threshold = threshold;
+    self->scale = scale;
 }
 
 void sig_dsp_Dust_destroy(struct sig_Allocator* allocator,
@@ -3068,6 +3840,53 @@ void sig_dsp_ClockDetector_destroy(struct sig_Allocator* allocator,
     sig_dsp_Signal_destroy(allocator, self);
 }
 
+struct sig_dsp_ClockPhasor* sig_dsp_ClockPhasor_new(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context) {
+    struct sig_dsp_ClockPhasor* self = sig_MALLOC(allocator,
+        struct sig_dsp_ClockPhasor);
+    sig_dsp_ClockPhasor_init(self, context);
+    sig_dsp_Signal_SingleMonoOutput_newAudioBlocks(allocator,
+        context->audioSettings, &self->outputs);
+
+    return self;
+}
+
+void sig_dsp_ClockPhasor_init(struct sig_dsp_ClockPhasor* self,
+    struct sig_SignalContext* context) {
+    sig_dsp_Signal_init(self, context, *sig_dsp_ClockPhasor_generate);
+
+    struct sig_dsp_Clock_Parameters params = {
+        .threshold = 0.04f // 0.2V, assuming 10Vpp
+    };
+    self->parameters = params;
+    sig_osc_ClockPhasor_init(&self->state);
+
+    sig_CONNECT_TO_SILENCE(self, pulse, context);
+}
+
+void sig_dsp_ClockPhasor_generate(void* signal) {
+    struct sig_dsp_ClockPhasor* self = (struct sig_dsp_ClockPhasor*) signal;
+    const size_t blockSize = self->signal.audioSettings->blockSize;
+    const float threshold = self->parameters.threshold;
+    const float* SIG_RESTRICT pulse = FLOAT_ARRAY(self->inputs.pulse);
+    float* SIG_RESTRICT out = FLOAT_ARRAY(self->outputs.main);
+
+    struct sig_osc_ClockPhasor state = self->state;
+
+    for (size_t i = 0; i < blockSize; i++) {
+        out[i] = sig_osc_ClockPhasor_generate(&state, pulse[i], threshold);
+    }
+
+    self->state = state;
+}
+
+void sig_dsp_ClockPhasor_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_ClockPhasor* self) {
+    sig_dsp_Signal_SingleMonoOutput_destroyAudioBlocks(allocator,
+        &self->outputs);
+    sig_dsp_Signal_destroy(allocator, self);
+}
+
 
 struct sig_dsp_LinearToFreq* sig_dsp_LinearToFreq_new(
     struct sig_Allocator* allocator,
@@ -3491,24 +4310,32 @@ void sig_dsp_TwoOpFM_generate(void* signal) {
     float* SIG_RESTRICT modulatorOut = FLOAT_ARRAY(self->outputs.modulator);
     struct sig_Buffer* feedbackBuffer = self->feedbackDelay.buffer;
 
+    struct sig_osc_Wavetable modulatorState = self->modulatorState;
+    struct sig_osc_Wavetable carrierState = self->carrierState;
+    struct sig_DelayLine feedbackDelay = self->feedbackDelay;
+
     for (size_t i = 0; i < blockSize; i++) {
         float fundamental = frequency[i];
         float feedback = sig_filter_mean(feedbackBuffer->samples,
             feedbackBuffer->length) * feedbackGain[i];
         float modulatorFrequency = fundamental * ratio[i];
         float modulatorSample = sig_osc_Wavetable_generate(
-            &self->modulatorState, modulatorFrequency,
+            &modulatorState, modulatorFrequency,
             feedback + modulatorPhaseOffset[i], sampleRate,
             &modulatorEOCOut[i]);
         float modulatorSampleScaled = modulatorSample * index[i];
         float carrierPhaseOffset = modulatorSampleScaled + phaseOffset[i];
-        float carrierSample = sig_osc_Wavetable_generate(&self->carrierState,
+        float carrierSample = sig_osc_Wavetable_generate(&carrierState,
             fundamental, carrierPhaseOffset, sampleRate, &carrierEOCOut[i]);
 
-        sig_DelayLine_write(&self->feedbackDelay, carrierSample);
+        sig_DelayLine_write(&feedbackDelay, carrierSample);
         mainOut[i] = carrierSample;
         modulatorOut[i] = modulatorSample;
     }
+
+    self->modulatorState = modulatorState;
+    self->carrierState = carrierState;
+    self->feedbackDelay = feedbackDelay;
 }
 
 void sig_dsp_TwoOpFM_destroy(struct sig_Allocator* allocator,
@@ -3592,18 +4419,21 @@ void sig_dsp_Ladder_generate(void* signal) {
     const float* SIG_RESTRICT pole3GainIn = FLOAT_ARRAY(self->inputs.pole3Gain);
     const float* SIG_RESTRICT pole4GainIn = FLOAT_ARRAY(self->inputs.pole4Gain);
 
+    struct sig_filter_Ladder state = self->state;
+    float previousFrequency = self->previousFrequency;
+
     for (size_t i = 0; i < blockSize; i++) {
         float frequency = freqIn[i];
 
         // Recalculate coefficients if the frequency has changed.
-        if (frequency != self->previousFrequency) {
-            sig_filter_Ladder_calculateCoefficients(&self->state, frequency,
+        if (frequency != previousFrequency) {
+            sig_filter_Ladder_calculateCoefficients(&state, frequency,
                 sampleRate);
-            self->previousFrequency = frequency;
+            previousFrequency = frequency;
         }
 
         struct sig_filter_Ladder_Taps taps;
-        sig_filter_Ladder_generate(&self->state, in[i], resIn[i],
+        sig_filter_Ladder_generate(&state, in[i], resIn[i],
             passbandGain, &taps);
         out[i] =
             (taps.input * inputGainIn[i]) +
@@ -3614,6 +4444,9 @@ void sig_dsp_Ladder_generate(void* signal) {
         twoPoleOut[i] = taps.pole2;
         fourPoleOut[i] = taps.pole4;
     }
+
+    self->state = state;
+    self->previousFrequency = previousFrequency;
 }
 
 void sig_dsp_Ladder_destroy(struct sig_Allocator* allocator,
@@ -3768,17 +4601,20 @@ void sig_dsp_SVF_generate(void* signal) {
     const float* SIG_RESTRICT in = FLOAT_ARRAY(self->inputs.source);
     const float* SIG_RESTRICT freqIn = FLOAT_ARRAY(self->inputs.frequency);
     const float* SIG_RESTRICT resIn = FLOAT_ARRAY(self->inputs.resonance);
+    struct sig_filter_SVF state = self->state;
+    float previousFrequency = self->previousFrequency;
+    float previousResonance = self->previousResonance;
 
     for (size_t i = 0; i < blockSize; i++) {
         float frequency = freqIn[i];
         float resonance = resIn[i];
 
-        sig_dsp_SVF_updateCoefficients(&self->state, frequency, resonance,
-            sampleRate, &self->previousFrequency, &self->previousResonance);
+        sig_dsp_SVF_updateCoefficients(&state, frequency, resonance,
+            sampleRate, &previousFrequency, &previousResonance);
 
         struct sig_filter_SVF_Taps taps;
-        sig_filter_SVF_generate(&self->state, in[i], &taps);
-        float k = self->state.k;
+        sig_filter_SVF_generate(&state, in[i], &taps);
+        float k = state.k;
         float input = taps.input;
         float band = taps.band;
         float low = taps.low;
@@ -3789,6 +4625,10 @@ void sig_dsp_SVF_generate(void* signal) {
         peakOut[i] = sig_filter_svf_peak(input, band, low, k);
         allOut[i] = sig_filter_svf_allPass(input, band, low, k);
     }
+
+    self->state = state;
+    self->previousFrequency = previousFrequency;
+    self->previousResonance = previousResonance;
 }
 
 void sig_dsp_SVF_destroy(struct sig_Allocator* allocator,
@@ -3829,17 +4669,25 @@ void sig_dsp_SVFLowPass_generate(void* signal) {
     const float* SIG_RESTRICT freqIn = FLOAT_ARRAY(self->inputs.frequency);
     const float* SIG_RESTRICT resIn = FLOAT_ARRAY(self->inputs.resonance);
 
+    struct sig_filter_SVF state = self->state;
+    float previousFrequency = self->previousFrequency;
+    float previousResonance = self->previousResonance;
+
     for (size_t i = 0; i < blockSize; i++) {
         float frequency = freqIn[i];
         float resonance = resIn[i];
 
-        sig_dsp_SVF_updateCoefficients(&self->state, frequency, resonance,
-            sampleRate, &self->previousFrequency, &self->previousResonance);
+        sig_dsp_SVF_updateCoefficients(&state, frequency, resonance,
+            sampleRate, &previousFrequency, &previousResonance);
 
         struct sig_filter_SVF_Taps taps;
-        sig_filter_SVF_generate(&self->state, in[i], &taps);
+        sig_filter_SVF_generate(&state, in[i], &taps);
         out[i] = taps.low;
     }
+
+    self->state = state;
+    self->previousFrequency = previousFrequency;
+    self->previousResonance = previousResonance;
 }
 
 void sig_dsp_SVFLowPass_destroy(struct sig_Allocator* allocator,
@@ -4041,6 +4889,8 @@ void sig_dsp_Comb_generate(void* signal) {
     const float* SIG_RESTRICT delayTimeIn = FLOAT_ARRAY(self->inputs.delayTime);
     const float* SIG_RESTRICT lpfCoefficientIn = FLOAT_ARRAY(self->inputs.lpfCoefficient);
 
+    float previousSample = self->previousSample;
+
     for (size_t i = 0; i < blockSize; i++) {
         float source = in[i];
         float feedbackGain = feedbackGainIn[i];
@@ -4053,14 +4903,16 @@ void sig_dsp_Comb_generate(void* signal) {
 
         delayTime = sig_fmaxf(delayTime, 0.00001f); // Delay time can't be zero.
         float read = sig_DelayLine_linearReadAt(self->delayLine, readPos);
-        float outputSample = sig_filter_smooth(read, self->previousSample,
+        float outputSample = sig_filter_smooth(read, previousSample,
             lpfCoefficient);
         float toWrite = sig_DelayLine_feedback(source, outputSample,
             feedbackGain);
         sig_DelayLine_write(self->delayLine, toWrite);
         out[i] = outputSample;
-        self->previousSample = outputSample;
+        previousSample = outputSample;
     }
+
+    self->previousSample = previousSample;
 }
 
 void sig_dsp_Comb_destroy(struct sig_Allocator* allocator,
@@ -4199,6 +5051,10 @@ void sig_dsp_Chorus_generate(void* signal) {
     const float* SIG_RESTRICT feedforwardGainIn = FLOAT_ARRAY(self->inputs.feedforwardGain);
     const float* SIG_RESTRICT blendIn = FLOAT_ARRAY(self->inputs.blend);
 
+    struct sig_osc_FastLFSine modulator = self->modulator;
+    float previousFixedOutput = self->previousFixedOutput;
+    float previousModulatedOutput = self->previousModulatedOutput;
+
     for (size_t i = 0; i < blockSize; i++) {
         float source = in[i];
         float delayTime = delayTimeIn[i];
@@ -4208,25 +5064,25 @@ void sig_dsp_Chorus_generate(void* signal) {
         float feedforwardGain = feedforwardGainIn[i];
         float blend = blendIn[i];
 
-        sig_osc_FastLFSine_setFrequencyFast(&self->modulator, speed);
-        sig_osc_FastLFSine_generate(&self->modulator);
-        modulatorOut[i] = self->modulator.sinZ;
+        sig_osc_FastLFSine_setFrequencyFast(&modulator, speed);
+        sig_osc_FastLFSine_generate(&modulator);
+        modulatorOut[i] = modulator.sinZ;
 
         // TODO: Add one pole low pass filters in both the feedback and
         // feedforward lines to support echo.
 
         float fixedRead = sig_DelayLine_allpassReadAtTime(self->delayLine,
             source, delayTime, sampleRate,
-            self->previousFixedOutput);
-        self->previousFixedOutput = fixedRead;
+            previousFixedOutput);
+        previousFixedOutput = fixedRead;
         float toWrite = source - (fixedRead * feedbackGain);
         sig_DelayLine_write(self->delayLine, toWrite);
 
-        float modulatedDelayTime = self->modulator.sinZ * width + delayTime;
+        float modulatedDelayTime = modulator.sinZ * width + delayTime;
         float modulatedRead = sig_DelayLine_allpassReadAtTime(self->delayLine,
             source, modulatedDelayTime, sampleRate,
-            self->previousModulatedOutput);
-        self->previousModulatedOutput = modulatedRead;
+            previousModulatedOutput);
+        previousModulatedOutput = modulatedRead;
         float feedforwardSample = modulatedRead * feedforwardGain;
         float output = (toWrite * blend) + feedforwardSample;
 
@@ -4235,6 +5091,10 @@ void sig_dsp_Chorus_generate(void* signal) {
         // the values of feedbackGain, feedforwardGain, and blend.
         out[i] = sig_fastTanhf(output / 3.0f);
     }
+
+    self->modulator = modulator;
+    self->previousFixedOutput = previousFixedOutput;
+    self->previousModulatedOutput = previousModulatedOutput;
 }
 
 void sig_dsp_Chorus_destroy(struct sig_Allocator* allocator,

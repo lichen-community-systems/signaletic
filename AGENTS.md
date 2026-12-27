@@ -57,7 +57,7 @@ This pattern requires C99 or later inline semantics. Do not compile Signaletic w
 
 ### Block processing
 
-In `_generate` functions and other functions that process a block of samples, copy the block size, sample rate, and parameters into `const` locals before the loop. Access input and output buffers through local pointers qualified with `SIG_RESTRICT`, and qualify buffer parameters with `SIG_RESTRICT`. Without restrict, the compiler reloads buffers and state after every output store, which prevents unrolling and vectorisation.
+In `_generate` functions and other functions that process a block of samples, copy the block size, sample rate, and parameters into `const` locals before the loop. Copy the state updated in the loop into locals before the it, and store it back after the loop, so that the compiler can keep it in registers instead of storing and reloading it on every sample. Access input and output buffers through local pointers qualified with `SIG_RESTRICT`, and qualify buffer parameters with `SIG_RESTRICT`. Without restrict, the compiler reloads buffers and state after every output store, which prevents unrolling and vectorisation.
 
 ### Comments
 
@@ -149,10 +149,16 @@ Explain the reason for an implementation only when the reason is a constraint. D
 
 ### Sentence structure
 
-Start a sentence with the actor and its verb. The actor is the component, program, or person that acts, never a condition, measurement, or data structure. Put a condition in an "if" or "when" clause, which may come first. Use the passive voice only when the actor is unknown or unimportant. Keep sentences short. Define each term in its own sentence, and avoid long chains of qualifications.
+Ascribe an action only to the component, program, or person that performs it. A condition, measurement, value, or data structure does not act, so do not make it the subject of an action verb. Put a condition in an "if" or "when" clause instead. Do not hide an actor behind a passive verb when the reader needs to know who acts.
+
+This rule is about who acts, not about word order. A sentence does not have to start with its actor. It can open with a condition, "this", or a gerund, and a statement of fact needs no actor at all. Do not reword a clear sentence only to move its actor to the front, and do not let a rewording lose information.
+
+Keep sentences short. Define each term in its own sentence, and avoid long chains of qualifications.
 
 - Not "A frequency change recalculates the coefficients," but "When the frequency input changes, the OnePole node recalculates its filter coefficients."
 - Not "Unconnected inputs are fed silence," but "The node's init function connects each unconnected input to the signal context's silence signal."
+- Keep "Delaying a saw by half a cycle negates its odd harmonics." It states a mathematical fact, and nothing in the program acts.
+- Keep "The gate is delayed by a block." The reader needs to know the delay, not which code causes it.
 
 ### Word choice
 

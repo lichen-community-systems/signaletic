@@ -66,6 +66,7 @@ namespace freddie {
 
         void Init(struct sig_AudioSettings* audioSettings) {
             board.Init(audioSettings->blockSize, audioSettings->sampleRate);
+            audioSettings->sampleRate = board.audio.GetSampleRate();
             InitADCController();
             InitButtons();
             InitLEDs();

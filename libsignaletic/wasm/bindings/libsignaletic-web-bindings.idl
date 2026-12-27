@@ -2,7 +2,8 @@ enum sig_Result {
     "SIG_RESULT_NONE",
     "SIG_RESULT_SUCCESS",
     "SIG_ERROR_INDEX_OUT_OF_BOUNDS",
-    "SIG_ERROR_EXCEEDS_CAPACITY"
+    "SIG_ERROR_EXCEEDS_CAPACITY",
+    "SIG_ERROR_INVALID_ARGUMENT"
 };
 
 interface sig_Status {
@@ -106,24 +107,49 @@ interface sig_filter_Ladder {
 };
 
 interface sig_osc_Oscillator {
-    attribute float phaseAccumulator;
+    attribute unsigned long phaseAccumulator;
 };
 
 interface sig_osc_Wavetable {
-    attribute float phaseAccumulator;
+    attribute unsigned long phaseAccumulator;
     attribute sig_Buffer wavetable;
 };
 
 interface sig_osc_WavetableBank {
-    attribute float phaseAccumulator;
+    attribute unsigned long phaseAccumulator;
     attribute sig_WavetableBank wavetables;
 };
 
 interface sig_osc_AdditiveWavetableBank {
-    attribute float phaseAccumulator;
+    attribute unsigned long phaseAccumulator;
     attribute sig_AdditiveWavetableBank wavetables;
     attribute float previousFrequency;
     attribute float level;
+};
+
+interface sig_osc_RatioPhasor {
+    attribute unsigned long phase;
+    attribute float previousReference;
+    attribute unsigned long cycle;
+    attribute unsigned long period;
+    attribute unsigned long cycleInPeriod;
+    attribute float correction;
+    attribute float maxIncrement;
+    attribute float previousNumerator;
+    attribute float previousDenominator;
+    attribute float previousOctaves;
+    attribute float ratio;
+    attribute boolean locksToReference;
+};
+
+interface sig_osc_ClockPhasor {
+    attribute unsigned long phase;
+    attribute float increment;
+    attribute float correction;
+    attribute unsigned long correctionRemaining;
+    attribute unsigned long samplesSinceLastPulse;
+    attribute boolean hasPulsed;
+    attribute float previousPulse;
 };
 
 interface sig_osc_FastLFSine {
@@ -146,6 +172,12 @@ interface sig_Buffer {
     attribute any samples;
 };
 
+
+interface sig_FFT {
+    attribute unsigned long length;
+    attribute any cosines;
+    attribute any sines;
+};
 
 interface sig_WavetableBank {
     attribute unsigned long length;
@@ -220,6 +252,17 @@ interface sig_dsp_Clamp {
     [Value] attribute sig_dsp_Signal signal;
     [Value] attribute sig_dsp_Signal_SingleSourceInput inputs;
     [Value] attribute sig_dsp_Clamp_Parameters parameters;
+    [Value] attribute sig_dsp_Signal_SingleMonoOutput outputs;
+};
+
+interface sig_dsp_Detent_Parameters {
+    attribute float tolerance;
+};
+
+interface sig_dsp_Detent {
+    [Value] attribute sig_dsp_Signal signal;
+    [Value] attribute sig_dsp_Signal_SingleSourceInput inputs;
+    [Value] attribute sig_dsp_Detent_Parameters parameters;
     [Value] attribute sig_dsp_Signal_SingleMonoOutput outputs;
 };
 
@@ -374,6 +417,91 @@ interface sig_dsp_AdditiveWavetableBankOscillator {
     [Value] attribute sig_dsp_WavetableBankOscillator_Inputs inputs;
     [Value] attribute sig_dsp_Oscillator_Outputs outputs;
     [Value] attribute sig_osc_AdditiveWavetableBank state;
+    attribute sig_AdditiveWavetableBank wavetables;
+};
+
+interface sig_dsp_Phasor_Inputs {
+    attribute any frequency;
+};
+
+interface sig_dsp_Phasor {
+    [Value] attribute sig_dsp_Signal signal;
+    [Value] attribute sig_dsp_Phasor_Inputs inputs;
+    [Value] attribute sig_dsp_Signal_SingleMonoOutput outputs;
+    [Value] attribute sig_osc_Oscillator state;
+};
+
+interface sig_dsp_RatioPhasor_Inputs {
+    attribute any reference;
+    attribute any numerator;
+    attribute any denominator;
+    attribute any octaves;
+};
+
+interface sig_dsp_RatioPhasor_Parameters {
+    attribute float glide;
+    attribute float maxFrequency;
+};
+
+interface sig_dsp_RatioPhasor {
+    [Value] attribute sig_dsp_Signal signal;
+    [Value] attribute sig_dsp_RatioPhasor_Inputs inputs;
+    [Value] attribute sig_dsp_RatioPhasor_Parameters parameters;
+    [Value] attribute sig_dsp_Signal_SingleMonoOutput outputs;
+    [Value] attribute sig_osc_RatioPhasor state;
+    attribute float previousGlide;
+    attribute float previousMaxFrequency;
+};
+
+interface sig_dsp_WavetableReader_Inputs {
+    attribute any phase;
+    attribute any phaseOffset;
+    attribute any mul;
+    attribute any add;
+};
+
+interface sig_dsp_WavetableReader {
+    [Value] attribute sig_dsp_Signal signal;
+    [Value] attribute sig_dsp_WavetableReader_Inputs inputs;
+    [Value] attribute sig_dsp_Signal_SingleMonoOutput outputs;
+    attribute sig_Buffer wavetable;
+};
+
+interface sig_dsp_WavetableBankReader_Inputs {
+    attribute any phase;
+    attribute any phaseOffset;
+    attribute any tableIndex;
+    attribute any mul;
+    attribute any add;
+};
+
+interface sig_dsp_WavetableBankReader {
+    [Value] attribute sig_dsp_Signal signal;
+    [Value] attribute sig_dsp_WavetableBankReader_Inputs inputs;
+    [Value] attribute sig_dsp_Signal_SingleMonoOutput outputs;
+    attribute sig_WavetableBank wavetables;
+};
+
+interface sig_osc_PeakFrequency {
+    attribute float previousPhase;
+    attribute boolean hasPreviousPhase;
+    attribute float peak;
+    attribute float release;
+};
+
+interface sig_dsp_AdditiveWavetableBankReader_Parameters {
+    attribute float peakRelease;
+};
+
+interface sig_dsp_AdditiveWavetableBankReader {
+    [Value] attribute sig_dsp_Signal signal;
+    [Value] attribute sig_dsp_WavetableBankReader_Inputs inputs;
+    [Value] attribute sig_dsp_AdditiveWavetableBankReader_Parameters parameters;
+    [Value] attribute sig_dsp_Signal_SingleMonoOutput outputs;
+    [Value] attribute sig_osc_AdditiveWavetableBank state;
+    [Value] attribute sig_osc_PeakFrequency peakFrequency;
+    attribute float previousPeakRelease;
+    attribute float levelFrequency;
     attribute sig_AdditiveWavetableBank wavetables;
 };
 
@@ -554,6 +682,18 @@ interface sig_dsp_ClockSource {
     attribute unsigned long latchedTapSamplesRemaining;
 };
 
+
+interface sig_dsp_ClockPhasor_Inputs {
+    attribute any pulse;
+};
+
+interface sig_dsp_ClockPhasor {
+    [Value] attribute sig_dsp_Signal signal;
+    [Value] attribute sig_dsp_ClockPhasor_Inputs inputs;
+    [Value] attribute sig_dsp_Clock_Parameters parameters;
+    [Value] attribute sig_dsp_Signal_SingleMonoOutput outputs;
+    [Value] attribute sig_osc_ClockPhasor state;
+};
 
 interface sig_dsp_ClockDetector_Inputs {
     attribute any source;
@@ -986,6 +1126,14 @@ interface Signals {
     void Clamp_generate(any signal);
     void Clamp_destroy(sig_Allocator allocator, sig_dsp_Clamp signal);
 
+    sig_dsp_Detent Detent_new(sig_Allocator allocator,
+        sig_SignalContext context);
+    void Detent_init(sig_dsp_Detent signal,
+        sig_SignalContext context);
+    void Detent_generate(any signal);
+    void Detent_destroy(sig_Allocator allocator,
+        sig_dsp_Detent signal);
+
     sig_dsp_ScaleOffset ScaleOffset_new(sig_Allocator allocator,
         sig_SignalContext context);
     void ScaleOffset_init(sig_dsp_ScaleOffset signal, sig_SignalContext context);
@@ -1102,6 +1250,45 @@ interface Signals {
     void AdditiveWavetableBankOscillator_destroy(sig_Allocator allocator,
         sig_dsp_AdditiveWavetableBankOscillator signal);
 
+    void Phasor_init(sig_dsp_Phasor signal, sig_SignalContext context);
+    sig_dsp_Phasor Phasor_new(sig_Allocator allocator,
+        sig_SignalContext context);
+    void Phasor_generate(any signal);
+    void Phasor_destroy(sig_Allocator allocator, sig_dsp_Phasor signal);
+
+    void RatioPhasor_init(sig_dsp_RatioPhasor signal,
+        sig_SignalContext context);
+    sig_dsp_RatioPhasor RatioPhasor_new(sig_Allocator allocator,
+        sig_SignalContext context);
+    void RatioPhasor_generate(any signal);
+    void RatioPhasor_destroy(sig_Allocator allocator,
+        sig_dsp_RatioPhasor signal);
+
+    void WavetableReader_init(sig_dsp_WavetableReader signal,
+        sig_SignalContext context);
+    sig_dsp_WavetableReader WavetableReader_new(sig_Allocator allocator,
+        sig_SignalContext context);
+    void WavetableReader_generate(any signal);
+    void WavetableReader_destroy(sig_Allocator allocator,
+        sig_dsp_WavetableReader signal);
+
+    void WavetableBankReader_init(sig_dsp_WavetableBankReader signal,
+        sig_SignalContext context);
+    sig_dsp_WavetableBankReader WavetableBankReader_new(
+        sig_Allocator allocator, sig_SignalContext context);
+    void WavetableBankReader_generate(any signal);
+    void WavetableBankReader_destroy(sig_Allocator allocator,
+        sig_dsp_WavetableBankReader signal);
+
+    void AdditiveWavetableBankReader_init(
+        sig_dsp_AdditiveWavetableBankReader signal,
+        sig_SignalContext context);
+    sig_dsp_AdditiveWavetableBankReader AdditiveWavetableBankReader_new(
+        sig_Allocator allocator, sig_SignalContext context);
+    void AdditiveWavetableBankReader_generate(any signal);
+    void AdditiveWavetableBankReader_destroy(sig_Allocator allocator,
+        sig_dsp_AdditiveWavetableBankReader signal);
+
     void FastLFSineOscillator_init(sig_dsp_FastLFSineOscillator signal,
         sig_SignalContext context);
     sig_dsp_FastLFSineOscillator FastLFSineOscillator_new(
@@ -1174,6 +1361,14 @@ interface Signals {
     void ClockDetector_generate(any signal);
     void ClockDetector_destroy(sig_Allocator allocator,
         sig_dsp_ClockDetector signal);
+
+    void ClockPhasor_init(sig_dsp_ClockPhasor signal,
+        sig_SignalContext context);
+    sig_dsp_ClockPhasor ClockPhasor_new(sig_Allocator allocator,
+        sig_SignalContext context);
+    void ClockPhasor_generate(any signal);
+    void ClockPhasor_destroy(sig_Allocator allocator,
+        sig_dsp_ClockPhasor signal);
 
     sig_dsp_LinearToFreq LinearToFreq_new(sig_Allocator allocator,
         sig_SignalContext context);
@@ -1365,6 +1560,7 @@ interface Signaletic {
     float fminf(float a, float b);
     float fmaxf(float a, float b);
     float clamp(float value, float min, float max);
+    float detent(float value, float tolerance);
     float flooredfmodf(float num, float denom);
     float fastMod1f(float x);
     float randf();
@@ -1464,11 +1660,19 @@ interface Signaletic {
     float waveform_sawHarmonicGain(unsigned long harmonic);
     float waveform_squareHarmonicGain(unsigned long harmonic);
     float waveform_reverseSawHarmonicGain(unsigned long harmonic);
+    float waveform_sinePhaseTriangle(float phase);
+    float waveform_sinePhaseSaw(float phase);
+    float waveform_sinePhaseTriangleHarmonicGain(unsigned long harmonic);
+    float waveform_sinePhaseSawHarmonicGain(unsigned long harmonic);
 
     // Returns a pointer to the entry for one standard waveform. The entry
     // for index 0 is also the start of the whole array, so it can be passed
     // to AdditiveWavetableBank_new with sig_StandardWaveform_COUNT shapes.
     [Const] sig_WaveformShape STANDARD_WAVEFORMS(unsigned long index);
+
+    // Returns a pointer to the entry for one sine-phase waveform, in the
+    // same way as STANDARD_WAVEFORMS.
+    [Const] sig_WaveformShape SINE_PHASE_WAVEFORMS(unsigned long index);
 
     float waveform_harmonicGain(sig_StandardWaveform waveform,
         unsigned long harmonic);
@@ -1479,6 +1683,8 @@ interface Signaletic {
     void osc_Oscillator_init(sig_osc_Oscillator oscillator);
     float osc_Oscillator_eoc(float phase);
     float osc_Oscillator_wrapPhase(float phase);
+    float osc_Oscillator_normalizedPhase(unsigned long phaseAccumulator);
+    unsigned long osc_Oscillator_phaseIncrement(float cycles);
     void osc_Oscillator_accumulatePhase(any phaseAccumulator,
         float frequency, float sampleRate);
 
@@ -1501,6 +1707,33 @@ interface Signaletic {
     float osc_AdditiveWavetableBank_generate(
         sig_osc_AdditiveWavetableBank oscillator, float frequency,
         float phaseOffset, float tableIndex, float sampleRate, any eocOut);
+    float osc_AdditiveWavetableBank_readAtPhase(
+        sig_osc_AdditiveWavetableBank oscillator, float frequency,
+        float phase, float tableIndex);
+
+    void osc_RatioPhasor_init(sig_osc_RatioPhasor phasor);
+    void osc_RatioPhasor_calculateCoefficient(sig_osc_RatioPhasor phasor,
+        float glide, float sampleRate);
+    void osc_RatioPhasor_setMaxFrequency(sig_osc_RatioPhasor phasor,
+        float maxFrequency, float sampleRate);
+    void osc_RatioPhasor_calculateRatio(sig_osc_RatioPhasor phasor,
+        float numerator, float denominator, float octaves);
+    float osc_RatioPhasor_followReference(sig_osc_RatioPhasor phasor,
+        float reference);
+    void osc_RatioPhasor_correctPhase(sig_osc_RatioPhasor phasor,
+        float reference);
+    float osc_RatioPhasor_generate(sig_osc_RatioPhasor phasor,
+        float reference, float numerator, float denominator, float octaves);
+
+    void osc_ClockPhasor_init(sig_osc_ClockPhasor phasor);
+    float osc_ClockPhasor_generate(sig_osc_ClockPhasor phasor,
+        float pulse, float threshold);
+
+    void osc_PeakFrequency_init(sig_osc_PeakFrequency follower);
+    void osc_PeakFrequency_calculateCoefficient(
+        sig_osc_PeakFrequency follower, float release, float sampleRate);
+    float osc_PeakFrequency_generate(sig_osc_PeakFrequency follower,
+        float phase, float sampleRate);
 
     void osc_FastLFSine_init(sig_osc_FastLFSine signal, float sampleRate);
     void osc_FastLFSine_setFrequency(sig_osc_FastLFSine signal,
@@ -1549,15 +1782,25 @@ interface Signaletic {
     float Buffer_readLinearAtPhase(sig_Buffer buffer, float phase);
     void Buffer_addHarmonic(sig_Buffer buffer, sig_Buffer sineTable,
         unsigned long harmonic, float gain, float phase);
-    void Buffer_fillWithHarmonics(sig_Buffer buffer, sig_Buffer sineTable,
-        sig_WaveformShape shape, unsigned long numHarmonics,
+    void Buffer_fillWithHarmonics(sig_Buffer buffer, sig_FFT fft,
+        any imaginary, sig_WaveformShape shape, unsigned long numHarmonics,
         sig_HarmonicTaper taper);
+
+    void FFT_init(sig_FFT fft, unsigned long length, any cosines,
+        any sines, sig_Status status);
+    sig_FFT FFT_new(sig_Allocator allocator, unsigned long length,
+        sig_Status status);
+    void FFT_forward(sig_FFT fft, any real, any imaginary);
+    void FFT_inverse(sig_FFT fft, any real, any imaginary);
+    void FFT_destroy(sig_Allocator allocator, sig_FFT fft);
     void Buffer_destroy(sig_Allocator allocator, sig_Buffer buffer);
 
     sig_Buffer BufferView_new(sig_Allocator allocator, sig_Buffer buffer,
         unsigned long startIdx, unsigned long length);
     void BufferView_destroy(sig_Allocator allocator, sig_Buffer buffer);
 
+    void WavetableBank_init(sig_WavetableBank wavetables, any waves,
+        unsigned long numTables);
     sig_WavetableBank WavetableBank_new(sig_Allocator allocator,
         unsigned long numTables, unsigned long tableLength);
     float WavetableBank_readLinearAtPhase(sig_WavetableBank wavetables,
@@ -1565,15 +1808,22 @@ interface Signaletic {
     void WavetableBank_destroy(sig_Allocator allocator,
         sig_WavetableBank wavetables);
 
+    void AdditiveWavetableBank_init(sig_AdditiveWavetableBank wavetables,
+        sig_WaveformShape shapes, unsigned long numShapes, any levels,
+        unsigned long numLevels, unsigned long tableLength,
+        float lowestFrequency, float maxHarmonicFrequency,
+        sig_HarmonicTaper taper, sig_FFT fft, any imaginary,
+        sig_Status status);
     sig_AdditiveWavetableBank AdditiveWavetableBank_new(
         sig_Allocator allocator, sig_WaveformShape shapes,
         unsigned long numShapes, unsigned long numLevels,
         unsigned long tableLength, float lowestFrequency,
-        float maxHarmonicFrequency, sig_HarmonicTaper taper);
+        float maxHarmonicFrequency, sig_HarmonicTaper taper,
+        sig_Status status);
     unsigned long AdditiveWavetableBank_numHarmonics(
         sig_AdditiveWavetableBank wavetables, unsigned long level);
     void AdditiveWavetableBank_fill(sig_AdditiveWavetableBank wavetables,
-        sig_Buffer sineTable);
+        sig_FFT fft, any imaginary);
     float AdditiveWavetableBank_levelForFrequency(
         sig_AdditiveWavetableBank wavetables, float frequency);
     float AdditiveWavetableBank_readLinearAtPhase(
@@ -1582,6 +1832,7 @@ interface Signaletic {
     void AdditiveWavetableBank_destroy(sig_Allocator allocator,
         sig_AdditiveWavetableBank wavetables);
 
+    any samples_new(sig_Allocator allocator, unsigned long length);
     any AudioBlock_new(sig_Allocator allocator,
         sig_AudioSettings audioSettings);
     any AudioBlock_newWithValue(sig_Allocator allocator,

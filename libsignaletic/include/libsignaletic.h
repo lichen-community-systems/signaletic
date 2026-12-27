@@ -100,13 +100,23 @@ inline float sig_fmaxf(float a, float b);
 inline float sig_clamp(float value, float min, float max);
 
 /**
+ * @brief Rounds a value to the nearest whole number if it is within a
+ * tolerance threshold.
+ *
+ * @param value the value to snap
+ * @param tolerance how close the value must be to a whole number to snap
+ * @return the nearest whole number, or the value
+ */
+inline float sig_detent(float value, float tolerance);
+
+/**
  * @brief Computes the fractional part of a value,
  * wrapped to the range 0.0-1.0.
  * This is useful as a faster alternative to sig_flooredfmodf
  * for phase normalization.
  *
  * @param x the input value
- * @return float the wrapped fractional part
+ * @return float the wrapped fractional part (>= 0.0 and < 1.0)
  */
 inline float sig_fastMod1f(float x);
 
@@ -830,6 +840,24 @@ float sig_waveform_reverseSaw(float phase);
 float sig_waveform_triangle(float phase);
 
 /**
+ * @brief Generates a sample of a triangle wave that starts at zero and
+ * rises in phase with a sine.
+ *
+ * @param phase the current phase of the waveform, in radians from 0 to 2pi
+ * @return the generated sample
+ */
+float sig_waveform_sinePhaseTriangle(float phase);
+
+/**
+ * @brief Generates a sample of a saw wave that starts at zero and
+ * rises in phase with a sine.
+ *
+ * @param phase the current phase of the waveform, in radians from 0 to 2pi
+ * @return the generated sample
+ */
+float sig_waveform_sinePhaseSaw(float phase);
+
+/**
  * Type definition for a harmonic series generator function, which
  * calculates the gain of one harmonic in a waveform's Fourier series.
  *
@@ -881,6 +909,23 @@ float sig_waveform_squareHarmonicGain(size_t harmonic);
 float sig_waveform_reverseSawHarmonicGain(size_t harmonic);
 
 /**
+ * @brief Calculates the gain of a harmonic of
+ * sig_waveform_sinePhaseTriangle.
+ *
+ * @param harmonic the harmonic number, starting at 1 for the fundamental
+ * @return the harmonic's gain, or 0.0 for even harmonics
+ */
+float sig_waveform_sinePhaseTriangleHarmonicGain(size_t harmonic);
+
+/**
+ * @brief Calculates the gain of a harmonic of sig_waveform_sinePhaseSaw.
+ *
+ * @param harmonic the harmonic number, starting at 1 for the fundamental
+ * @return the harmonic's gain
+ */
+float sig_waveform_sinePhaseSawHarmonicGain(size_t harmonic);
+
+/**
  * @brief A waveform, described both by its shape over one cycle and by
  * its harmonic series.
  *
@@ -909,7 +954,7 @@ struct sig_WaveformShape {
 };
 
 /**
- * @brief The standard waveforms, which index sig_STANDARD_WAVEFORMS.
+ * @brief The standard waveform indices.
  */
 enum sig_StandardWaveform {
     sig_StandardWaveform_SINE = 0,
@@ -921,28 +966,35 @@ enum sig_StandardWaveform {
 };
 
 /**
- * @brief The shapes of the standard waveforms, in the order of
- * sig_StandardWaveform.
+ * @brief An array of standard waveforms indexed by sig_StandardWaveform.
  */
 extern const struct sig_WaveformShape
     sig_STANDARD_WAVEFORMS[sig_StandardWaveform_COUNT];
 
 /**
- * @brief Calculates the gain of a harmonic in a standard waveform's
- * Fourier series.
+ * @brief The standard waveforms delayed to be in phase with a sine wave.
+ *
+ * Use these instead of sig_STANDARD_WAVEFORMS when mixing, crossfading,
+ * phase modulating, or synchronizing different waveforms.
+ */
+extern const struct sig_WaveformShape
+    sig_SINE_PHASE_WAVEFORMS[sig_StandardWaveform_COUNT];
+
+/**
+ * @brief Calculates the gain of one harmonic of a standard waveform.
  *
  * @param waveform the standard waveform
  * @param harmonic the harmonic number, starting at 1 for the fundamental
- * @return the harmonic's gain
+ * @return the harmonic's gain, or 0.0 if the waveform doesn't contain it
  */
 float sig_waveform_harmonicGain(enum sig_StandardWaveform waveform,
     size_t harmonic);
 
 /**
- * @brief Calculates the phase at which every harmonic of a waveform starts.
+ * @brief Calculates the starting phase of a standard waveform's harmonics.
  *
- * @param waveform the waveform to synthesize
- * @return the starting phase of a sine-shaped harmonic, in cycles
+ * @param waveform the standard waveform
+ * @return the phase to start each harmonic's sine wave at, in cycles
  */
 float sig_waveform_harmonicPhase(enum sig_StandardWaveform waveform);
 
@@ -960,16 +1012,15 @@ enum sig_HarmonicTaper {
 };
 
 /**
- * @brief Calculates the weight that a taper applies to one harmonic.
+ * @brief Calculates how much to scale the gain of a harmonic when tapering a
+ * waveform.
  *
- * sig_HarmonicTaper_LANCZOS applies Lanczos sigma factors,
- * sinc(harmonic / (numHarmonics + 1)), which reduce the overshoot of
- * a square wave to about 1.2% of each jump.
+ * Tapering never changes the level of the fundamental.
  *
- * @param taper the taper to apply
+ * @param taper the type of taper
  * @param harmonic the harmonic number, starting at 1 for the fundamental
- * @param numHarmonics the number of harmonics in the series
- * @return the harmonic's weight, between 0.0 and 1.0
+ * @param numHarmonics the number of harmonics in the waveform
+ * @return the amount to multiply the harmonic's gain by, from 0.0 to 1.0
  */
 float sig_waveform_harmonicTaper(enum sig_HarmonicTaper taper,
     size_t harmonic, size_t numHarmonics);
@@ -978,7 +1029,14 @@ float sig_waveform_harmonicTaper(enum sig_HarmonicTaper taper,
  * @brief State for an oscillator.
  */
 struct sig_osc_Oscillator {
-    float phaseAccumulator;
+    /**
+     * @brief The oscillator's current phase.
+     *
+     * The phase's full cycle ranges from 0 to UINT32_MAX, wrapping around
+     * to 0 when it overflows. Use sig_osc_Oscillator_normalizedPhase() to
+     * convert a phase accumulator to a normalized phase between 0.0 and 1.0.
+     */
+    uint32_t phaseAccumulator;
 };
 
 /**
@@ -993,36 +1051,59 @@ void sig_osc_Oscillator_init(struct sig_osc_Oscillator* self);
  * oscillator's cycle. Returns 1.0f if it's the end of cycle,
  * and 0.0f if not.
  *
- * @param phase the oscillator's phase accumulator
+ * @param phase the normalized phase in cycles
  * @return float
  */
 inline float sig_osc_Oscillator_eoc(float phase);
 
 /**
- * @brief Wraps an oscillator's phase accumulator around in
- * the range between 0.0f and 1.0f. Supports through-zero modulation.
+ * @brief Wraps the phase of an oscillator around in the range between 0.0f and 1.0f.
+ * Supports through-zero modulation.
  *
- * @param phase the current phase of the oscillator
- * @return float the wrapped phase
+ * @param phase the current phase of the oscillator in cycles
+ * @return float the wrapped phase (>= 0.0 and < 1.0)
  */
 inline float sig_osc_Oscillator_wrapPhase(float phase);
 
 /**
- * @brief Updates an oscillator's phase accumulator based on the
- * current frequency and sample rate.
+ * @brief Converts an oscillator's phase accumulator to a normalized phase.
+ *
+ * @param phaseAccumulator the oscillator's phase accumulator
+ * @return the phase in cycles (>= 0.0 and < 1.0)
+ */
+inline float sig_osc_Oscillator_normalizedPhase(uint32_t phaseAccumulator);
+
+/**
+ * @brief Converts a number of cycles into phase accumulator units.
+ *
+ * The result is rounded toward zero. Returns 0 if cycles is infinite or NaN.
+ *
+ * @param cycles the number of cycles to move the phase by
+ * @return the amount to add to the phase accumulator
+ */
+inline uint32_t sig_osc_Oscillator_phaseIncrement(float cycles);
+
+/**
+ * @brief Advances a phase accumulator by one sample at the current frequency.
+ *
+ * Negative frequencies move the phase backward. A frequency above
+ * half the sampling rate will alias.
  *
  * @param phaseAccumulator a pointer to the phase accumulator
  * @param frequency the oscillator's frequency
  * @param sampleRate the current sample rate
  */
-inline void sig_osc_Oscillator_accumulatePhase(float* phaseAccumulator,
+inline void sig_osc_Oscillator_accumulatePhase(uint32_t* phaseAccumulator,
     float frequency, float sampleRate);
 
 /**
  * @brief The state for a wavetable oscillator.
  */
 struct sig_osc_Wavetable {
-    float phaseAccumulator;
+    /**
+     * @brief The oscillator's current phase.
+     */
+    uint32_t phaseAccumulator;
     struct sig_Buffer* wavetable;
 };
 
@@ -1053,7 +1134,10 @@ inline float sig_osc_Wavetable_generate(struct sig_osc_Wavetable* self,
  * i.e. what in the sythesizer world is called a "wavetable synth."
  */
 struct sig_osc_WavetableBank {
-    float phaseAccumulator;
+    /**
+     * @brief The oscillator's current phase.
+     */
+    uint32_t phaseAccumulator;
     struct sig_WavetableBank* wavetables;
 };
 
@@ -1086,80 +1170,78 @@ inline float sig_osc_WavetableBank_generate(struct sig_osc_WavetableBank* self,
     float* eocOut);
 
 /**
- * @brief Calculates the cyclic table index at which a wavetable bank
- * oscillator reads exactly one of its tables.
+ * @brief Converts a table's number into a table index for a wavetable bank
+ * oscillator.
  *
- * Passing the last table index (i.e. numTables - 1) gives the span that a
- * control should cover in order to reach every table without crossfading
- * from the last back to the first. This applies to both
- * sig_osc_WavetableBank and sig_osc_AdditiveWavetableBank, whose bank
- * contains numShapes tables.
+ * When controlling the table index with a knob, use the last table's index as
+ * the top of its range. Any higher will crossfade back to the first table.
  *
- * @param table the number of the table to read, starting at 0
- * @param numTables the number of tables in the bank
+ * @param table the number of the table, starting at 0
+ * @param numTables the number of tables in the bank. For an additive bank,
+ * this is the number of waveforms.
  * @return the table index, in cycles of the bank
  */
 float sig_osc_WavetableBank_tableIndex(size_t table, size_t numTables);
 
 /**
- * @brief The state for an oscillator that reads from a band-limited
- * wavetable bank, choosing tables by the octave of its frequency.
+ * @brief An oscillator that reads from a bank of band-limited wavetables.
  */
 struct sig_osc_AdditiveWavetableBank {
     /**
      * @brief The oscillator's current phase.
-     *
-     * Normalized to 0.0-1.0.
      */
-    float phaseAccumulator;
+    uint32_t phaseAccumulator;
 
     /**
-     * @brief The additive wavetable bank to read from.
-     *
+     * @brief The bank to read from.
      */
     struct sig_AdditiveWavetableBank* wavetables;
 
     /**
-     * @brief The frequency at which the current level was calculated.
-     *
-     * In Hz.
+     * @brief The frequency from the previous sample.
      */
     float previousFrequency;
 
     /**
-     * @brief The octave level to read for the current frequency.
-     *
+     * @brief The level to read for the current frequency.
      */
     float level;
 };
 
 /**
- * @brief Initializes the state of a additive wavetable bank oscillator.
+ * @brief Initialises an additive wavetable bank oscillator.
  *
- * @param self the oscillator state
- * @param wavetables the additive wavetable bank to read from
+ * @param self the state to initialise
+ * @param wavetables the bank to read from
  */
 void sig_osc_AdditiveWavetableBank_init(
     struct sig_osc_AdditiveWavetableBank* self,
     struct sig_AdditiveWavetableBank* wavetables);
 
 /**
- * @brief Generates a single sample of the additive wavetable bank's
- * output.
+ * @brief Reads a sample from the bank at the specified phase.
  *
- * The bank contains one set of tables for each of its octaves. The
- * oscillator reads the set for the octave that contains its frequency,
- * interpolating linearly with the set for the octave above. Within the
- * bank's octaves, this keeps its harmonics at or below the bank's maximum
- * harmonic frequency. Phase modulation through phaseOffset can still push
- * harmonics above that limit, because the oscillator chooses tables by
- * frequency alone.
+ * @param self the state to update
+ * @param frequency the frequency to band-limit the output for
+ * @param phase the normalized phase
+ * @param tableIndex the waveform to read, in cycles of the bank
+ * @return the sample
+ */
+inline float sig_osc_AdditiveWavetableBank_readAtPhase(
+    struct sig_osc_AdditiveWavetableBank* self, float frequency, float phase,
+    float tableIndex);
+
+/**
+ * @brief Generates a sample of the oscillator's output.
  *
- * @param self the oscillator state
- * @param frequency the oscillator's frequency, in Hz
+ * The output is band-limited for the oscillator's frequency. Modulating the
+ * phase offset can cause aliasing.
+ *
+ * @param self the state to update
+ * @param frequency the oscillator's frequency
  * @param phaseOffset the phase offset to apply, in cycles
  * @param tableIndex the waveform to read, in cycles of the bank
- * @param sampleRate the sample rate, in Hz
+ * @param sampleRate the sample rate
  * @param eocOut a float pointer into which the end of cycle sample will be
  * written
  * @return the oscillator's output sample
@@ -1167,6 +1249,283 @@ void sig_osc_AdditiveWavetableBank_init(
 inline float sig_osc_AdditiveWavetableBank_generate(
     struct sig_osc_AdditiveWavetableBank* self, float frequency,
     float phaseOffset, float tableIndex, float sampleRate, float* eocOut);
+
+/**
+ * @brief A phasor that runs at a ratio of the speed of another phasor.
+ *
+ * For example, at a ratio of 3/2 a RatioPhasor completes three cycles for
+ * every two cycles of the reference phasor. The ratio can also be transposed
+ * by octaves.
+ *
+ * Syncs with the reference phasor when the numerator, denominator, and
+ * octaves are all whole numbers. Otherwise, it will slowly drift.
+ */
+struct sig_osc_RatioPhasor {
+    /**
+     * @brief The phasor's current phase.
+     */
+    uint32_t phase;
+
+    /**
+     * @brief The reference phase from the previous sample.
+     */
+    float previousReference;
+
+    /**
+     * @brief The number of cycles completed by the reference.
+     *
+     * Counts down when the reference runs backward.
+     */
+    uint32_t cycle;
+
+    /**
+     * @brief The number of reference cycles it takes for the two phasors to
+     * realign.
+     */
+    uint32_t period;
+
+    /**
+     * @brief The number of reference cycles completed in the current period.
+     */
+    uint32_t cycleInPeriod;
+
+    /**
+     * @brief How much of the phase error should be corrected for each sample,
+     * from 0.0 to 1.0.
+     */
+    float correction;
+
+    /**
+     * @brief The maximum amount the phase can be incremented per sample, in cycles.
+     */
+    float maxIncrement;
+
+    /**
+     * @brief The numerator from the previous sample.
+     */
+    float previousNumerator;
+
+    /**
+     * @brief The denominator from the previous sample.
+     */
+    float previousDenominator;
+
+    /**
+     * @brief The number of octaves from the previous sample.
+     */
+    float previousOctaves;
+
+    /**
+     * @brief The current ratio, including the octave transposition.
+     */
+    float ratio;
+
+    /**
+     * @brief Whether the current ratio stays in sync with the reference.
+     */
+    bool locksToReference;
+};
+
+/**
+ * @brief Initialises a ratio phasor.
+ *
+ * @param self the state to initialise
+ */
+void sig_osc_RatioPhasor_init(struct sig_osc_RatioPhasor* self);
+
+/**
+ * @brief Sets how quickly a ratio phasor syncs back up with the reference
+ * phasor after the ratio changes.
+ *
+ * @param self the state to update
+ * @param glide the 60 dB glide time, in seconds. 0.0 for no glide, which
+ * will cause the phase to jump when the ratio changes
+ * @param sampleRate the sample rate, in Hz
+ */
+void sig_osc_RatioPhasor_calculateCoefficient(
+    struct sig_osc_RatioPhasor* self, float glide, float sampleRate);
+
+/**
+ * @brief Sets the highest frequency for a ratio phasor.
+ *
+ * @param self the state to update
+ * @param maxFrequency the highest frequency, up to half the sample rate
+ * @param sampleRate the sample rate, in Hz
+ */
+void sig_osc_RatioPhasor_setMaxFrequency(struct sig_osc_RatioPhasor* self,
+    float maxFrequency, float sampleRate);
+
+/**
+ * @brief Updates the state of a ratio phasor for a new ratio.
+ *
+ * @param self the state to update
+ * @param numerator the ratio's numerator
+ * @param denominator the ratio's denominator. 0.0 or less is treated as 1.0
+ * @param octaves the number of octaves by which to transpose the ratio
+ */
+void sig_osc_RatioPhasor_calculateRatio(struct sig_osc_RatioPhasor* self,
+    float numerator, float denominator, float octaves);
+
+/**
+ * @brief Measures how far the reference phase has moved, and counts its
+ * cycles.
+ *
+ * @param self the state to update
+ * @param reference the normalized reference phase, which must
+ * advance by less than half a cycle per sample
+ * @return the distance moved since the previous sample, in cycles. Negative
+ * if the reference moved backward.
+ */
+inline float sig_osc_RatioPhasor_followReference(
+    struct sig_osc_RatioPhasor* self, float reference);
+
+/**
+ * @brief Moves the phase closer to being in sync with the reference.
+ *
+ * The glide time determines how far it moves. Only use this for ratios that
+ * can stay in sync with the reference.
+ *
+ * @param self the state to update
+ * @param reference the normalized reference phase
+ */
+inline void sig_osc_RatioPhasor_correctPhase(
+    struct sig_osc_RatioPhasor* self, float reference);
+
+/**
+ * @brief Generates the phase for a ratio phasor.
+ *
+ * @param self the state to update
+ * @param reference the normalized reference phase, which must
+ * advance by less than half a cycle per sample
+ * @param numerator the ratio's numerator
+ * @param denominator the ratio's denominator. 0.0 or less is treated as 1.0
+ * @param octaves the number of octaves by which to transpose the ratio
+ * @return the phasor's phase, >= 0.0 and < 1.0
+ */
+inline float sig_osc_RatioPhasor_generate(struct sig_osc_RatioPhasor* self,
+    float reference, float numerator, float denominator, float octaves);
+
+/**
+ * @brief A phasor that follows clock pulses, completing one cycle per pulse.
+ *
+ * ClockPhasor starts on the second pulse. The phasor continues at the
+ * current speed if the clock stops. When the clock tempo changes, the phasor
+ * will catch up smoothly over the next cycle.
+ */
+struct sig_osc_ClockPhasor {
+    /**
+     * @brief The current phase.
+     */
+    uint32_t phase;
+
+    /**
+     * @brief How much the phase advances on each sample, in cycles.
+     */
+    float increment;
+
+    /**
+     * @brief The extra amount to advance on each sample while catching up
+     * with the clock, in cycles.
+     */
+    float correction;
+
+    /**
+     * @brief The number of samples remaining for the phasor to catch up.
+     */
+    uint32_t correctionRemaining;
+
+    /**
+     * @brief The number of samples since the last pulse.
+     */
+    uint32_t samplesSinceLastPulse;
+
+    /**
+     * @brief Whether the phasor has received its first pulse.
+     */
+    bool hasPulsed;
+
+    /**
+     * @brief The previous clock signal sample.
+     */
+    float previousPulse;
+};
+
+/**
+ * @brief Initialises a clock phasor.
+ *
+ * @param self the instance to initialize
+ */
+void sig_osc_ClockPhasor_init(struct sig_osc_ClockPhasor* self);
+
+/**
+ * @brief Generates a ClockPhasor sample.
+ *
+ * @param self the state to update
+ * @param pulse the clock signal
+ * @param threshold the level the clock signal must rise to for a pulse
+ * @return the phasor's phase, which is at least 0.0 and below 1.0
+ */
+inline float sig_osc_ClockPhasor_generate(struct sig_osc_ClockPhasor* self,
+    float pulse, float threshold);
+
+/**
+ * @brief Tracks the peak frequency of a phase signal.
+ *
+ * Frequency is calculated by measuring how far the phase advances between
+ * samples. The tracked peak value will rise immediately when the frequency
+ * increases and will fall gradually when it drops.
+ */
+struct sig_osc_PeakFrequency {
+    /**
+     * @brief The normalized phase from the previous sample.
+     */
+    float previousPhase;
+
+    /**
+     * @brief Whether at least one phase sample has been received.
+     */
+    bool hasPreviousPhase;
+
+    /**
+     * @brief The current peak frequency.
+     */
+    float peak;
+
+    /**
+     * @brief The release coefficient.
+     *
+     * The peak is scaled by this value whenever it is falling.
+     */
+    float release;
+};
+
+/**
+ * @brief Initialises a peak frequency tracker.
+ *
+ * @param self the instance to initialise
+ */
+void sig_osc_PeakFrequency_init(struct sig_osc_PeakFrequency* self);
+
+/**
+ * @brief Sets the release time of a falling peak.
+ *
+ * @param self the state to update
+ * @param release the 60 dB release time, in seconds. 0.0 to fall immediately
+ * @param sampleRate the sample rate
+ */
+void sig_osc_PeakFrequency_calculateCoefficient(
+    struct sig_osc_PeakFrequency* self, float release, float sampleRate);
+
+/**
+ * @brief Generates a sample of the PeakFrequency output.
+ *
+ * @param self the state to update
+ * @param phase the normalized phase
+ * @param sampleRate the sample rate
+ * @return the peak frequency
+ */
+inline float sig_osc_PeakFrequency_generate(
+    struct sig_osc_PeakFrequency* self, float phase, float sampleRate);
 
 /**
  * @brief A fast sine approximation implemented using a Chamberlin SVF.
@@ -1310,8 +1669,8 @@ struct sig_Allocator {
     struct sig_AllocatorHeap* heap;
 };
 
-#define sig_MALLOC(allocator, T) (T*) allocator->impl->malloc(allocator, \
-    sizeof(T));
+#define sig_MALLOC(allocator, T) ((T*) (allocator)->impl->malloc( \
+    (allocator), sizeof(T)))
 
 /**
  * TLSF Allocator init function.
@@ -1415,7 +1774,8 @@ enum sig_Result {
     SIG_RESULT_NONE,
     SIG_RESULT_SUCCESS,
     SIG_ERROR_INDEX_OUT_OF_BOUNDS,
-    SIG_ERROR_EXCEEDS_CAPACITY
+    SIG_ERROR_EXCEEDS_CAPACITY,
+    SIG_ERROR_INVALID_ARGUMENT
 };
 
 struct sig_Status {
@@ -1640,6 +2000,87 @@ float sig_Buffer_readLinear(struct sig_Buffer* self, float idx);
 inline float sig_Buffer_readLinearAtPhase(struct sig_Buffer* self, float phase);
 
 /**
+ * @brief A radix-2 Cooley-Tukey Fast Fourier Transform.
+ *
+ * Converts between a signal and its spectrum. Signals and spectra are
+ * complex. Separate arrays are used for the real and imaginary parts.
+ */
+struct sig_FFT {
+    /**
+     * @brief The number of samples to transform.
+     */
+    size_t length;
+
+    /**
+     * @brief A precalculated table of cosines, half the length of the FFT.
+     */
+    float_array_ptr cosines;
+
+    /**
+     * @brief A precalculated table of sines, half the length of the FFT.
+     */
+    float_array_ptr sines;
+};
+
+/**
+ * @brief Initialises an FFT.
+ *
+ * @param self the FFT to initialise
+ * @param length the number of samples to transform. Must be a power of two
+ * @param cosines an array of length / 2 samples for the cosine table
+ * @param sines an array of length / 2 samples for the sine table
+ * @param status the result. SIG_ERROR_INVALID_ARGUMENT if the length is not a
+ * power of two.
+ */
+void sig_FFT_init(struct sig_FFT* self, size_t length,
+    float_array_ptr cosines, float_array_ptr sines,
+    struct sig_Status* status);
+
+/**
+ * @brief Allocates and initialises an FFT.
+ *
+ * @param allocator the allocator to use
+ * @param length the number of samples to transform. Must be a power of two.
+ * @param status the result. SIG_ERROR_INVALID_ARGUMENT if the length is not a
+ * power of two.
+ * @return the new FFT, or NULL if there was an error
+ */
+struct sig_FFT* sig_FFT_new(struct sig_Allocator* allocator, size_t length,
+    struct sig_Status* status);
+
+/**
+ * @brief Converts a signal into its spectrum in place.
+ *
+ * @param self the FFT
+ * @param real the real part of the signal
+ * @param imaginary the imaginary part of the signal, or silence if the signal
+ * is real
+ */
+void sig_FFT_forward(struct sig_FFT* self, float_array_ptr SIG_RESTRICT real,
+    float_array_ptr SIG_RESTRICT imaginary);
+
+/**
+ * @brief Converts a spectrum into a signal in place.
+ *
+ * The output is not normalized. To get the original signal back after a
+ * forward transform, divide each sample by the length of the FFT.
+ *
+ * @param self the FFT
+ * @param real the real part of the spectrum
+ * @param imaginary the imaginary part of the spectrum
+ */
+void sig_FFT_inverse(struct sig_FFT* self, float_array_ptr SIG_RESTRICT real,
+    float_array_ptr SIG_RESTRICT imaginary);
+
+/**
+ * @brief Frees an FFT.
+ *
+ * @param allocator the allocator used to create the instance
+ * @param self the FFT to free
+ */
+void sig_FFT_destroy(struct sig_Allocator* allocator, struct sig_FFT* self);
+
+/**
  * @brief Adds one harmonic of a sine table into a Buffer.
  *
  * @param self the buffer to add into
@@ -1654,20 +2095,19 @@ void sig_Buffer_addHarmonic(struct sig_Buffer* self,
     struct sig_Buffer* sineTable, size_t harmonic, float gain, float phase);
 
 /**
- * @brief Fills a Buffer with one cycle of a band-limited waveform by
- * summing its first numHarmonics harmonics.
+ * @brief Fills a Buffer with one cycle of a band-limited waveform.
  *
- * @param self the buffer to fill
- * @param sineTable a buffer containing exactly one cycle of a sine wave,
- * the same length as self
- * @param shape the waveform to synthesize
- * @param numHarmonics the number of harmonics to sum, which must be less
- * than half the length of the buffer
+ * @param self the buffer to fill. Length must be a power of two
+ * @param fft an FFT of the same length as the buffer
+ * @param imaginary a scratch array of the same length as the buffer
+ * @param shape the waveform to generate
+ * @param numHarmonics the number of harmonics to fill, including the fundamental. Must be less than half the length of the buffer
  * @param taper the taper to apply to the harmonics
  */
 void sig_Buffer_fillWithHarmonics(struct sig_Buffer* self,
-    struct sig_Buffer* sineTable, const struct sig_WaveformShape* shape,
-    size_t numHarmonics, enum sig_HarmonicTaper taper);
+    struct sig_FFT* fft, float_array_ptr SIG_RESTRICT imaginary,
+    const struct sig_WaveformShape* shape, size_t numHarmonics,
+    enum sig_HarmonicTaper taper);
 
 /**
  * Reads from the buffer using cubic interpolation.
@@ -1725,6 +2165,16 @@ struct sig_WavetableBank {
     struct sig_Buffer** waves;
 };
 
+/**
+ * @brief Initialises a wavetable bank.
+ *
+ * @param self the bank to initialise
+ * @param waves an array of pointers to the bank's tables
+ * @param numTables the number of tables
+ */
+void sig_WavetableBank_init(struct sig_WavetableBank* self,
+    struct sig_Buffer** waves, size_t numTables);
+
 struct sig_WavetableBank* sig_WavetableBank_new(struct sig_Allocator* allocator,
     size_t numTables, size_t tableLength);
 
@@ -1746,140 +2196,176 @@ void sig_WavetableBank_destroy(struct sig_Allocator* allocator,
     struct sig_WavetableBank* self);
 
 /**
- * @brief A set of wavetable banks, one per octave, whose tables are
- * band-limited for the frequencies in that octave.
+ * @brief A bank of band-limited wavetables for a set of waveforms.
  *
- * The bank synthesizes its tables additively from each shape's harmonic
- * series, so it can only contain shapes whose harmonic series is known,
- * such as the shapes in sig_STANDARD_WAVEFORMS.
- * Each level contains one table for each of the bank's shapes, in the
- * order they were supplied. Level n is used for frequencies from
- * lowestFrequency * 2^n up to lowestFrequency * 2^(n + 1), and contains
- * only the harmonics that remain at or below maxHarmonicFrequency at the
- * top of that octave.
+ * Each waveform has a separate table for every octave. Higher octaves
+ * contain fewer harmonics to avoid aliasing. Octaves are referred to
+ * here as levels.
+ *
+ * The tables are generated using additive synthesis via an inverse FFT.
  */
 struct sig_AdditiveWavetableBank {
     /**
-     * @brief The shapes whose tables the bank contains.
-     *
-     * The bank allocates its own copy of the shapes it was created with.
+     * @brief The waveforms in the bank.
      */
-    struct sig_WaveformShape* shapes;
+    const struct sig_WaveformShape* shapes;
 
     /**
-     * @brief The number of shapes.
-     *
+     * @brief The number of waveforms.
      */
     size_t numShapes;
 
     /**
-     * @brief The number of octave levels.
-     *
+     * @brief The number of levels.
      */
     size_t numLevels;
 
     /**
      * @brief The number of samples in each table.
-     *
      */
     size_t tableLength;
 
     /**
-     * @brief The lowest frequency in the bottom octave.
+     * @brief The lowest frequency in the lowest octave.
      */
     float lowestFrequency;
 
     /**
-     * @brief The highest frequency that any harmonic may reach.
+     * @brief The highest harmonic frequency supported.
      */
     float maxHarmonicFrequency;
 
     /**
-     * @brief The taper applied to each level's harmonics.
+     * @brief A taper applied to the harmonics.
      */
     enum sig_HarmonicTaper taper;
 
     /**
-     * @brief The wavetable bank for each octave level, lowest first.
+     * @brief Wavetables for each level, lowest to highest.
      */
     struct sig_WavetableBank** levels;
 };
 
 /**
- * @brief Allocates an additive wavetable bank and generates its tables.
+ * @brief Initialises an additive wavetable bank and generates the waveform tables.
  *
- * The tables require a total of numLevels * numShapes * tableLength
- * samples.
+ * The FFT and scratch array are only used during initialisation.
+ *
+ * @param self the bank to initialise
+ * @param shapes waveforms to include
+ * @param numShapes the number of waveforms
+ * @param levels an array of pointers to a wavetable bank for each level. Each
+ * one must contain a table for every waveform
+ * @param numLevels the number of levels. Each one covers an octave
+ * @param tableLength the number of samples in each table. Must be a power of
+ * two
+ * @param lowestFrequency the frequency at the bottom of the lowest level
+ * @param maxHarmonicFrequency the highest frequency a harmonic can have. Any
+ * harmonics above it are left out, except for the fundamental
+ * @param taper the taper to apply to the harmonics
+ * @param fft an FFT of the same length as the tables
+ * @param imaginary a scratch array of the same length as the tables
+ * @param status the result. SIG_ERROR_INVALID_ARGUMENT if the table length is
+ * not a power of two.
+ */
+void sig_AdditiveWavetableBank_init(struct sig_AdditiveWavetableBank* self,
+    const struct sig_WaveformShape* shapes, size_t numShapes,
+    struct sig_WavetableBank** levels, size_t numLevels, size_t tableLength,
+    float lowestFrequency, float maxHarmonicFrequency,
+    enum sig_HarmonicTaper taper, struct sig_FFT* fft,
+    float_array_ptr SIG_RESTRICT imaginary, struct sig_Status* status);
+
+/**
+ * @brief Allocates an additive wavetable bank and generates the waveform tables.
+ *
+ * The tables use numLevels * numShapes * tableLength samples of memory.
  *
  * @param allocator the allocator to use
- * @param shapes the shapes to synthesize, such as sig_STANDARD_WAVEFORMS;
- * the bank copies them
- * @param numShapes the number of shapes
- * @param numLevels the number of octave levels
- * @param tableLength the number of samples in each table
+ * @param shapes waveforms to include
+ * They are copied into the bank.
+ * @param numShapes the number of waveforms
+ * @param numLevels the number of levels. Each one covers an octave
+ * @param tableLength the number of samples in each table. Must be a power of
+ * two
  * @param lowestFrequency the frequency at the bottom of the lowest level
- * @param maxHarmonicFrequency the highest frequency any harmonic may
- * reach, in Hz
- * @param taper the taper to apply to each level's harmonics
- * @return the new additive wavetable bank
+ * @param maxHarmonicFrequency the highest frequency a harmonic can have. Any
+ * harmonics above it are left out, except for the fundamental
+ * @param taper the taper to apply to the harmonics
+ * @param status the result. SIG_ERROR_INVALID_ARGUMENT if the table length is
+ * not a power of two
+ * @return the new bank, or NULL if there was an error
  */
 struct sig_AdditiveWavetableBank* sig_AdditiveWavetableBank_new(
     struct sig_Allocator* allocator, const struct sig_WaveformShape* shapes,
     size_t numShapes, size_t numLevels, size_t tableLength,
     float lowestFrequency, float maxHarmonicFrequency,
-    enum sig_HarmonicTaper taper);
+    enum sig_HarmonicTaper taper, struct sig_Status* status);
 
 /**
- * @brief Calculates how many harmonics a level's tables contain.
+ * @brief Gets the number of harmonics for a level.
  *
- * @param self the additive wavetable bank
- * @param level the octave level
- * @return the number of harmonics, which is at least one and less than
- * half the table length
+ * @param self the bank
+ * @param level the level
+ * @return the number of harmonics, including the fundamental
  */
 size_t sig_AdditiveWavetableBank_numHarmonics(
     struct sig_AdditiveWavetableBank* self, size_t level);
 
 /**
- * @brief Synthesizes the tables for all shapes at all levels.
+ * @brief Generates the tables in a bank.
  *
- * @param self the additive wavetable bank
- * @param sineTable a buffer containing one cycle of a sine wave
+ * @param self the bank
+ * @param fft an FFT of the same length as the tables
+ * @param imaginary a scratch array of the same length as the tables
  */
 void sig_AdditiveWavetableBank_fill(
-    struct sig_AdditiveWavetableBank* self, struct sig_Buffer* sineTable);
+    struct sig_AdditiveWavetableBank* self, struct sig_FFT* fft,
+    float_array_ptr SIG_RESTRICT imaginary);
 
 /**
- * @brief Calculates which octave level to read for a frequency.
+ * @brief Calculates the level to read from for a frequency.
  *
- * @param self the additive wavetable bank
- * @param frequency the frequency; negative frequencies use the level of their magnitude
- * @return the level, where fractional values fall between two levels,
- * clamped to the range of available levels
+ * @param self the bank
+ * @param frequency the frequency. Can be negative.
+ * @return the level. Fractional values are between two levels.
  */
 inline float sig_AdditiveWavetableBank_levelForFrequency(
     struct sig_AdditiveWavetableBank* self, float frequency);
 
 /**
- * @brief Reads from the bank using linear interpolation between samples,
- * waveforms, and octave levels.
+ * @brief Reads a sample from the bank using linear interpolation.
  *
- * @param self the additive wavetable bank
- * @param level the octave level to read, which must be between 0 and
- * numLevels - 1; fractional values crossfade between two levels
- * @param tableIdx the index of the shape to read; fractional values
- * crossfade between neighbouring shapes, and values outside 0 to
- * numShapes wrap around
- * @param phase the phase to read at, normalized to 0.0-1.0
- * @return the interpolated sample
+ * Fractional levels and table indexes crossfade between neighbours.
+ *
+ * @param self the bank
+ * @param level the level to read, from 0 to numLevels - 1
+ * @param tableIdx the index of the waveform to read. Wraps
+ * @param phase the normalized phase
+ * @return the sample
  */
 inline float sig_AdditiveWavetableBank_readLinearAtPhase(
     struct sig_AdditiveWavetableBank* self, float level, float tableIdx,
     float phase);
 
+/**
+ * @brief Frees a bank that was created with sig_AdditiveWavetableBank_new().
+ *
+ * @param allocator the allocator used to create the bank
+ * @param self the bank to free
+ */
 void sig_AdditiveWavetableBank_destroy(struct sig_Allocator* allocator,
     struct sig_AdditiveWavetableBank* self);
 
+
+/**
+ * @brief Allocates an uninitialized array of samples.
+ *
+ * @param allocator the allocator to use
+ * @param length the number of samples in the array
+ * @return the new array
+ */
+float_array_ptr sig_samples_new(struct sig_Allocator* allocator,
+    size_t length);
 
 float_array_ptr sig_AudioBlock_new(struct sig_Allocator* allocator,
     struct sig_AudioSettings* audioSettings);
@@ -2240,6 +2726,82 @@ void sig_dsp_Clamp_generate(void* signal);
 void sig_dsp_Clamp_destroy(struct sig_Allocator* allocator,
     struct sig_dsp_Clamp* self);
 
+/**
+ * @brief The parameters of a Detent Signal.
+ */
+struct sig_dsp_Detent_Parameters {
+    /**
+     * @brief How close a sample must be to a whole number to snap it.
+     *
+     * Defaults to 0.0, leaving the signal unchanged.
+     */
+    float tolerance;
+};
+
+/**
+ * @brief Rounds each sample to the nearest whole number if it is within a
+ * tolerance threshold.
+ *
+ * Inputs:
+ *  - source: the signal to snap
+ */
+struct sig_dsp_Detent {
+    /**
+     * @brief The base Signal.
+     */
+    struct sig_dsp_Signal signal;
+
+    /**
+     * @brief The Signal's inputs.
+     */
+    struct sig_dsp_Signal_SingleSourceInput inputs;
+
+    /**
+     * @brief The Signal's parameters.
+     */
+    struct sig_dsp_Detent_Parameters parameters;
+
+    /**
+     * @brief The Signal's output.
+     */
+    struct sig_dsp_Signal_SingleMonoOutput outputs;
+};
+
+/**
+ * @brief Allocates and initialises a Detent Signal.
+ *
+ * @param allocator the allocator to use
+ * @param context the signal context
+ * @return the new Signal
+ */
+struct sig_dsp_Detent* sig_dsp_Detent_new(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context);
+
+/**
+ * @brief Initialises a Detent Signal.
+ *
+ * @param self the Signal to initialise
+ * @param context the signal context
+ */
+void sig_dsp_Detent_init(struct sig_dsp_Detent* self,
+    struct sig_SignalContext* context);
+
+/**
+ * @brief Generates a block of samples.
+ *
+ * @param signal the Detent Signal
+ */
+void sig_dsp_Detent_generate(void* signal);
+
+/**
+ * @brief Frees a Detent Signal that was created with sig_dsp_Detent_new().
+ *
+ * @param allocator the allocator used to create the Signal
+ * @param self the Signal to free
+ */
+void sig_dsp_Detent_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_Detent* self);
+
 
 struct sig_dsp_ScaleOffset_Parameters {
     float scale;
@@ -2426,7 +2988,7 @@ struct sig_dsp_GatedTimer {
     struct sig_dsp_Signal signal;
     struct sig_dsp_GatedTimer_Inputs inputs;
     struct sig_dsp_Signal_SingleMonoOutput outputs;
-    unsigned long timer;
+    uint32_t timer;
     bool hasFired;
     float prevGate;
 };
@@ -2473,8 +3035,8 @@ struct sig_dsp_TimedTriggerCounter {
     struct sig_dsp_Signal signal;
     struct sig_dsp_TimedTriggerCounter_Inputs inputs;
     struct sig_dsp_Signal_SingleMonoOutput outputs;
-    int numTriggers;
-    long timer;
+    int32_t numTriggers;
+    int32_t timer;
     bool isTimerActive;
     float previousSource;
 };
@@ -2649,46 +3211,41 @@ void sig_dsp_WavetableBankOscillator_destroy(struct sig_Allocator* allocator,
     struct sig_dsp_WavetableBankOscillator* self);
 
 /**
- * @brief An oscillator that crossfades between band-limited waveforms,
- * reading from the tables for the octave of its frequency.
+ * @brief An oscillator that crossfades between band-limited waveforms.
  *
  * Inputs:
- *  - freq: the frequency, in Hz
+ *  - freq: the oscillator's frequency
  *  - phaseOffset: the phase offset, in cycles
  *  - mul: the gain applied to the output
  *  - add: the offset added to the output
- *  - tableIndex: the shape, in cycles of the bank; each of the bank's
- *    shapes occupies an equal share of one cycle, and values wrap around
+ *  - tableIndex: the waveform to read, in cycles of the bank. Each waveform
+ *    occupies an equal share of one cycle, and values wrap around.
  */
 struct sig_dsp_AdditiveWavetableBankOscillator {
     /**
-     * @brief The signal's base state.
-     *
+     * @brief The base Signal.
      */
     struct sig_dsp_Signal signal;
 
     /**
      * @brief The oscillator's inputs.
-     *
      */
     struct sig_dsp_WavetableBankOscillator_Inputs inputs;
 
     /**
      * @brief The oscillator's main and end of cycle outputs.
-     *
      */
     struct sig_dsp_Oscillator_Outputs outputs;
 
     /**
      * @brief The oscillator's state.
-     *
      */
     struct sig_osc_AdditiveWavetableBank state;
 
     /**
      * @brief The additive wavetable bank to read from.
      *
-     * Must be assigned before the oscillator is first generated.
+     * Must be set before any samples are generated.
      */
     struct sig_AdditiveWavetableBank* wavetables;
 };
@@ -2703,6 +3260,522 @@ void sig_dsp_AdditiveWavetableBankOscillator_generate(void* signal);
 void sig_dsp_AdditiveWavetableBankOscillator_destroy(
     struct sig_Allocator* allocator,
     struct sig_dsp_AdditiveWavetableBankOscillator* self);
+
+/**
+ * @brief The inputs of a phasor.
+ */
+struct sig_dsp_Phasor_Inputs {
+    /**
+     * @brief The phasor's frequency.
+     */
+    float_array_ptr frequency;
+};
+
+/**
+ * @brief A phasor, which cycles a ramp from 0.0 to 1.0.
+ *
+ * Inputs:
+ *  - frequency: the number of ramps per second
+ */
+struct sig_dsp_Phasor {
+    /**
+     * @brief The base Signal.
+     */
+    struct sig_dsp_Signal signal;
+
+    /**
+     * @brief The phasor's inputs.
+     */
+    struct sig_dsp_Phasor_Inputs inputs;
+
+    /**
+     * @brief The phasor's output.
+     */
+    struct sig_dsp_Signal_SingleMonoOutput outputs;
+
+    /**
+     * @brief The phasor's state.
+     */
+    struct sig_osc_Oscillator state;
+};
+
+/**
+ * @brief Initialises a phasor Signal.
+ *
+ * @param self the Signal to initialise
+ * @param context the signal context
+ */
+void sig_dsp_Phasor_init(struct sig_dsp_Phasor* self,
+    struct sig_SignalContext* context);
+
+/**
+ * @brief Allocates and initialises a phasor Signal.
+ *
+ * @param allocator the allocator to use
+ * @param context the signal context
+ * @return the new Signal
+ */
+struct sig_dsp_Phasor* sig_dsp_Phasor_new(struct sig_Allocator* allocator,
+    struct sig_SignalContext* context);
+
+/**
+ * @brief Generates a block of samples.
+ *
+ * @param signal the phasor Signal
+ */
+void sig_dsp_Phasor_generate(void* signal);
+
+/**
+ * @brief Frees a phasor Signal that was created with sig_dsp_Phasor_new().
+ *
+ * @param allocator the allocator used to create the Signal
+ * @param self the Signal to free
+ */
+void sig_dsp_Phasor_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_Phasor* self);
+
+/**
+ * @brief The inputs of a ratio phasor.
+ */
+struct sig_dsp_RatioPhasor_Inputs {
+    /**
+     * @brief The normalized reference phase.
+     */
+    float_array_ptr reference;
+
+    /**
+     * @brief The ratio's numerator.
+     */
+    float_array_ptr numerator;
+
+    /**
+     * @brief The ratio's denominator. 0.0 or less is treated as 1.0.
+     */
+    float_array_ptr denominator;
+
+    /**
+     * @brief The number of octaves by which to transpose the ratio.
+     *
+     * Use whole numbers to stay in sync with the reference.
+     */
+    float_array_ptr octaves;
+};
+
+/**
+ * @brief The parameters of a ratio phasor.
+ */
+struct sig_dsp_RatioPhasor_Parameters {
+    /**
+     * @brief The 60 dB glide time, in seconds.
+     *
+     * Sets how quickly the phasor syncs back up with the reference phasor
+     * after the ratio changes. Defaults to 0.0 for no glide, which will cause
+     * the phase to jump.
+     */
+    float glide;
+
+    /**
+     * @brief The highest frequency for the phasor.
+     *
+     * Defaults to half the sample rate, which is also the maximum.
+     */
+    float maxFrequency;
+};
+
+/**
+ * @brief A phasor that runs at a ratio of the speed of another phasor.
+ *
+ * See sig_osc_RatioPhasor.
+ *
+ * Inputs:
+ *  - reference: the normalized reference phase
+ *  - numerator: the ratio's numerator
+ *  - denominator: the ratio's denominator. 0.0 or less is treated as 1.0.
+ *  - octaves: the number of octaves by which to transpose the ratio
+ */
+struct sig_dsp_RatioPhasor {
+    /**
+     * @brief The base Signal.
+     */
+    struct sig_dsp_Signal signal;
+
+    /**
+     * @brief The phasor's inputs.
+     */
+    struct sig_dsp_RatioPhasor_Inputs inputs;
+
+    /**
+     * @brief The phasor's parameters.
+     */
+    struct sig_dsp_RatioPhasor_Parameters parameters;
+
+    /**
+     * @brief The phasor's output.
+     */
+    struct sig_dsp_Signal_SingleMonoOutput outputs;
+
+    /**
+     * @brief The phasor's state.
+     */
+    struct sig_osc_RatioPhasor state;
+
+    /**
+     * @brief The glide from the previous block.
+     */
+    float previousGlide;
+
+    /**
+     * @brief The maximum frequency from the previous block.
+     */
+    float previousMaxFrequency;
+};
+
+/**
+ * @brief Initialises a ratio phasor Signal.
+ *
+ * @param self the Signal to initialise
+ * @param context the signal context
+ */
+void sig_dsp_RatioPhasor_init(struct sig_dsp_RatioPhasor* self,
+    struct sig_SignalContext* context);
+
+/**
+ * @brief Allocates and initialises a ratio phasor Signal.
+ *
+ * @param allocator the allocator to use
+ * @param context the signal context
+ * @return the new Signal
+ */
+struct sig_dsp_RatioPhasor* sig_dsp_RatioPhasor_new(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context);
+
+/**
+ * @brief Generates a block of samples.
+ *
+ * @param signal the ratio phasor Signal
+ */
+void sig_dsp_RatioPhasor_generate(void* signal);
+
+/**
+ * @brief Frees a ratio phasor Signal that was created with
+ * sig_dsp_RatioPhasor_new().
+ *
+ * @param allocator the allocator used to create the Signal
+ * @param self the Signal to free
+ */
+void sig_dsp_RatioPhasor_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_RatioPhasor* self);
+
+/**
+ * @brief The inputs of a wavetable reader.
+ */
+struct sig_dsp_WavetableReader_Inputs {
+    /**
+     * @brief The normalized phase.
+     */
+    float_array_ptr phase;
+
+    /**
+     * @brief The phase offset, in cycles.
+     */
+    float_array_ptr phaseOffset;
+
+    /**
+     * @brief The gain applied to the output.
+     */
+    float_array_ptr mul;
+
+    /**
+     * @brief The offset added to the output.
+     */
+    float_array_ptr add;
+};
+
+/**
+ * @brief Reads a wavetable using the phase from another Signal.
+ *
+ * Typically used with sig_dsp_Phasor to generate the phase. Use
+ * sig_dsp_WavetableOscillator for an oscillator that generates
+ * its own phase.
+ *
+ * Inputs:
+ *  - phase: the normalized phase
+ *  - phaseOffset: the phase offset, in cycles
+ *  - mul: the gain applied to the output
+ *  - add: the offset added to the output
+ */
+struct sig_dsp_WavetableReader {
+    /**
+     * @brief The base Signal.
+     */
+    struct sig_dsp_Signal signal;
+
+    /**
+     * @brief The reader's inputs.
+     */
+    struct sig_dsp_WavetableReader_Inputs inputs;
+
+    /**
+     * @brief The reader's output.
+     */
+    struct sig_dsp_Signal_SingleMonoOutput outputs;
+
+    /**
+     * @brief The wavetable to read.
+     *
+     * Must be set before any samples are generated.
+     */
+    struct sig_Buffer* wavetable;
+};
+
+/**
+ * @brief Initialises a wavetable reader Signal.
+ *
+ * @param self the Signal to initialise
+ * @param context the signal context
+ */
+void sig_dsp_WavetableReader_init(struct sig_dsp_WavetableReader* self,
+    struct sig_SignalContext* context);
+
+/**
+ * @brief Allocates and initialises a wavetable reader Signal.
+ *
+ * @param allocator the allocator to use
+ * @param context the signal context
+ * @return the new Signal
+ */
+struct sig_dsp_WavetableReader* sig_dsp_WavetableReader_new(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context);
+
+/**
+ * @brief Generates a block of samples.
+ *
+ * @param signal the wavetable reader Signal
+ */
+void sig_dsp_WavetableReader_generate(void* signal);
+
+/**
+ * @brief Frees a wavetable reader Signal that was created with
+ * sig_dsp_WavetableReader_new().
+ *
+ * @param allocator the allocator used to create the Signal
+ * @param self the Signal to free
+ */
+void sig_dsp_WavetableReader_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_WavetableReader* self);
+
+/**
+ * @brief The inputs of a wavetable bank reader.
+ */
+struct sig_dsp_WavetableBankReader_Inputs {
+    /**
+     * @brief The normalized phase.
+     */
+    float_array_ptr phase;
+
+    /**
+     * @brief The phase offset, in cycles.
+     */
+    float_array_ptr phaseOffset;
+
+    /**
+     * @brief The table to read, in cycles of the bank.
+     */
+    float_array_ptr tableIndex;
+
+    /**
+     * @brief The gain applied to the output.
+     */
+    float_array_ptr mul;
+
+    /**
+     * @brief The offset added to the output.
+     */
+    float_array_ptr add;
+};
+
+/**
+ * @brief A sig_dsp_WavetableReader that crossfades between the tables in a
+ * bank.
+ *
+ * The same inputs as sig_dsp_WavetableReader, along with:
+ *  - tableIndex: the table to read, in cycles of the bank
+ */
+struct sig_dsp_WavetableBankReader {
+    /**
+     * @brief The base Signal.
+     */
+    struct sig_dsp_Signal signal;
+
+    /**
+     * @brief The reader's inputs.
+     */
+    struct sig_dsp_WavetableBankReader_Inputs inputs;
+
+    /**
+     * @brief The reader's output.
+     */
+    struct sig_dsp_Signal_SingleMonoOutput outputs;
+
+    /**
+     * @brief The bank of wavetables to read.
+     *
+     * Must be set before any samples are generated.
+     */
+    struct sig_WavetableBank* wavetables;
+};
+
+/**
+ * @brief Initialises a wavetable bank reader Signal.
+ *
+ * @param self the Signal to initialise
+ * @param context the signal context
+ */
+void sig_dsp_WavetableBankReader_init(struct sig_dsp_WavetableBankReader* self,
+    struct sig_SignalContext* context);
+
+/**
+ * @brief Allocates and initialises a wavetable bank reader Signal.
+ *
+ * @param allocator the allocator to use
+ * @param context the signal context
+ * @return the new Signal
+ */
+struct sig_dsp_WavetableBankReader* sig_dsp_WavetableBankReader_new(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context);
+
+/**
+ * @brief Generates a block of samples.
+ *
+ * @param signal the wavetable bank reader Signal
+ */
+void sig_dsp_WavetableBankReader_generate(void* signal);
+
+/**
+ * @brief Frees a wavetable bank reader Signal that was created with
+ * sig_dsp_WavetableBankReader_new().
+ *
+ * @param allocator the allocator used to create the Signal
+ * @param self the Signal to free
+ */
+void sig_dsp_WavetableBankReader_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_WavetableBankReader* self);
+
+/**
+ * @brief The parameters of an additive wavetable bank reader.
+ */
+struct sig_dsp_AdditiveWavetableBankReader_Parameters {
+    /**
+     * @brief The 60 dB release time of the phase's peak frequency, in
+     * seconds.
+     *
+     * When the phase is modulated, this should be much longer than one cycle
+     * of the modulator. Defaults to 0.0, which follows the phase's current
+     * frequency.
+     */
+    float peakRelease;
+};
+
+/**
+ * @brief A sig_dsp_WavetableBankReader that reads band-limited waveforms from
+ * an additive bank.
+ *
+ * The output is band-limited for the frequency of the phase. Set the
+ * peakRelease parameter to reduce aliasing when modulating the phase.
+ *
+ * Has the same inputs as sig_dsp_WavetableBankReader.
+ */
+struct sig_dsp_AdditiveWavetableBankReader {
+    /**
+     * @brief The base Signal.
+     */
+    struct sig_dsp_Signal signal;
+
+    /**
+     * @brief The reader's inputs.
+     */
+    struct sig_dsp_WavetableBankReader_Inputs inputs;
+
+    /**
+     * @brief The reader's parameters.
+     */
+    struct sig_dsp_AdditiveWavetableBankReader_Parameters parameters;
+
+    /**
+     * @brief The reader's output.
+     */
+    struct sig_dsp_Signal_SingleMonoOutput outputs;
+
+    /**
+     * @brief The state used to choose the level to read.
+     *
+     * Its phase accumulator is not used.
+     */
+    struct sig_osc_AdditiveWavetableBank state;
+
+    /**
+     * @brief The peak frequency of the phase.
+     */
+    struct sig_osc_PeakFrequency peakFrequency;
+
+    /**
+     * @brief The peak release time from the previous block.
+     */
+    float previousPeakRelease;
+
+    /**
+     * @brief The frequency used to choose the current level.
+     *
+     * Only updated when the peak frequency changes by more than 1%.
+     */
+    float levelFrequency;
+
+    /**
+     * @brief The additive wavetable bank to read.
+     *
+     * Must be set before any samples are generated.
+     */
+    struct sig_AdditiveWavetableBank* wavetables;
+};
+
+/**
+ * @brief Initialises an additive wavetable bank reader Signal.
+ *
+ * @param self the Signal to initialise
+ * @param context the signal context
+ */
+void sig_dsp_AdditiveWavetableBankReader_init(
+    struct sig_dsp_AdditiveWavetableBankReader* self,
+    struct sig_SignalContext* context);
+
+/**
+ * @brief Allocates and initialises an additive wavetable bank reader Signal.
+ *
+ * @param allocator the allocator to use
+ * @param context the signal context
+ * @return the new Signal
+ */
+struct sig_dsp_AdditiveWavetableBankReader*
+    sig_dsp_AdditiveWavetableBankReader_new(struct sig_Allocator* allocator,
+    struct sig_SignalContext* context);
+
+/**
+ * @brief Generates a block of samples.
+ *
+ * @param signal the additive wavetable bank reader Signal
+ */
+void sig_dsp_AdditiveWavetableBankReader_generate(void* signal);
+
+/**
+ * @brief Frees an additive wavetable bank reader Signal that was created with
+ * sig_dsp_AdditiveWavetableBankReader_new().
+ *
+ * @param allocator the allocator used to create the Signal
+ * @param self the Signal to free
+ */
+void sig_dsp_AdditiveWavetableBankReader_destroy(
+    struct sig_Allocator* allocator,
+    struct sig_dsp_AdditiveWavetableBankReader* self);
 
 
 struct sig_dsp_Smooth_Inputs {
@@ -3125,6 +4198,89 @@ void sig_dsp_ClockDetector_generate(void* signal);
 void sig_dsp_ClockDetector_destroy(struct sig_Allocator* allocator,
     struct sig_dsp_ClockDetector* self);
 
+/**
+ * @brief The inputs of a clock phasor.
+ */
+struct sig_dsp_ClockPhasor_Inputs {
+    /**
+     * @brief The clock signal.
+     */
+    float_array_ptr pulse;
+};
+
+/**
+ * @brief A phasor that follows clock pulses, completing one cycle per pulse.
+ *
+ * To multiply or divide the clock, connect the output to the reference
+ * input of a sig_dsp_RatioPhasor. See sig_osc_ClockPhasor for how the
+ * phasor responds when the clock changes speed or stops.
+ *
+ * Inputs:
+ *  - pulse: the clock signal
+ */
+struct sig_dsp_ClockPhasor {
+    /**
+     * @brief The base Signal.
+     */
+    struct sig_dsp_Signal signal;
+
+    /**
+     * @brief The phasor's inputs.
+     */
+    struct sig_dsp_ClockPhasor_Inputs inputs;
+
+    /**
+     * @brief The phasor's parameters.
+     */
+    struct sig_dsp_Clock_Parameters parameters;
+
+    /**
+     * @brief The phasor's output.
+     */
+    struct sig_dsp_Signal_SingleMonoOutput outputs;
+
+    /**
+     * @brief The phasor's state.
+     */
+    struct sig_osc_ClockPhasor state;
+};
+
+/**
+ * @brief Initialises a clock phasor Signal.
+ *
+ * @param self the Signal to initialise
+ * @param context the signal context
+ */
+void sig_dsp_ClockPhasor_init(struct sig_dsp_ClockPhasor* self,
+    struct sig_SignalContext* context);
+
+/**
+ * @brief Allocates and initialises a clock phasor Signal.
+ *
+ * @param allocator the allocator to use
+ * @param context the signal context
+ * @return the new Signal
+ */
+struct sig_dsp_ClockPhasor* sig_dsp_ClockPhasor_new(
+    struct sig_Allocator* allocator, struct sig_SignalContext* context);
+
+/**
+ * @brief Generates a block of samples.
+ *
+ * @param signal the clock phasor Signal
+ */
+void sig_dsp_ClockPhasor_generate(void* signal);
+
+/**
+ * @brief Frees a clock phasor Signal that was created with
+ * sig_dsp_ClockPhasor_new().
+ *
+ * @param allocator the allocator used to create the Signal
+ * @param self the Signal to free
+ */
+void sig_dsp_ClockPhasor_destroy(struct sig_Allocator* allocator,
+    struct sig_dsp_ClockPhasor* self);
+
 
 
 struct sig_dsp_LinearToFreq_Inputs {
@@ -3425,7 +4581,7 @@ struct sig_dsp_Ladder_Parameters {
  */
 struct sig_dsp_Ladder {
     /**
-     * @brief The signal's base state.
+     * @brief The base Signal.
      */
     struct sig_dsp_Signal signal;
 
@@ -3596,7 +4752,7 @@ void sig_dsp_SVF_Outputs_destroyAudioBlocks(struct sig_Allocator* allocator,
  */
 struct sig_dsp_SVF {
     /**
-     * @brief The signal's base state.
+     * @brief The base Signal.
      */
     struct sig_dsp_Signal signal;
 
@@ -3636,11 +4792,11 @@ void sig_dsp_SVF_init(struct sig_dsp_SVF* self,
     struct sig_SignalContext* context);
 
 /**
- * @brief Creates a new state variable filter node.
+ * @brief Allocates and initialises a state variable filter Signal.
  *
  * @param allocator the allocator to use
  * @param context the signal context
- * @return a new state variable filter node
+ * @return the new Signal
  */
 struct sig_dsp_SVF* sig_dsp_SVF_new(struct sig_Allocator* allocator,
     struct sig_SignalContext* context);
@@ -3648,15 +4804,16 @@ struct sig_dsp_SVF* sig_dsp_SVF_new(struct sig_Allocator* allocator,
 /**
  * @brief Generates a block of samples.
  *
- * @param signal the signal to generate, cast to a struct sig_dsp_SVF*
+ * @param signal the state variable filter Signal
  */
 void sig_dsp_SVF_generate(void* signal);
 
 /**
- * @brief Frees a state variable filter node.
+ * @brief Frees a state variable filter Signal that was created with
+ * sig_dsp_SVF_new().
  *
- * @param allocator the allocator that created the node
- * @param self the node to free
+ * @param allocator the allocator used to create the Signal
+ * @param self the Signal to free
  */
 void sig_dsp_SVF_destroy(struct sig_Allocator* allocator,
     struct sig_dsp_SVF* self);
@@ -3674,7 +4831,7 @@ void sig_dsp_SVF_destroy(struct sig_Allocator* allocator,
  */
 struct sig_dsp_SVFLowPass {
     /**
-     * @brief The signal's base state.
+     * @brief The base Signal.
      */
     struct sig_dsp_Signal signal;
 
@@ -3714,11 +4871,11 @@ void sig_dsp_SVFLowPass_init(struct sig_dsp_SVFLowPass* self,
     struct sig_SignalContext* context);
 
 /**
- * @brief Creates a new low pass state variable filter node.
+ * @brief Allocates and initialises a low pass state variable filter Signal.
  *
  * @param allocator the allocator to use
  * @param context the signal context
- * @return a new low pass state variable filter node
+ * @return the new Signal
  */
 struct sig_dsp_SVFLowPass* sig_dsp_SVFLowPass_new(
     struct sig_Allocator* allocator, struct sig_SignalContext* context);
@@ -3726,15 +4883,16 @@ struct sig_dsp_SVFLowPass* sig_dsp_SVFLowPass_new(
 /**
  * @brief Generates a block of samples.
  *
- * @param signal the struct sig_dsp_SVFLowPass signal to generate
+ * @param signal the low pass state variable filter Signal
  */
 void sig_dsp_SVFLowPass_generate(void* signal);
 
 /**
- * @brief Frees a low pass state variable filter node.
+ * @brief Frees a low pass state variable filter Signal that was created with
+ * sig_dsp_SVFLowPass_new().
  *
- * @param allocator the allocator that created the node
- * @param self the node to free
+ * @param allocator the allocator used to create the Signal
+ * @param self the Signal to free
  */
 void sig_dsp_SVFLowPass_destroy(struct sig_Allocator* allocator,
     struct sig_dsp_SVFLowPass* self);
@@ -4074,10 +5232,19 @@ inline float sig_clamp(float value, float min, float max) {
     return sig_fminf(sig_fmaxf(value, min), max);
 }
 
+inline float sig_detent(float value, float tolerance) {
+    float nearest = roundf(value);
+
+    return fabsf(value - nearest) <= tolerance ? nearest : value;
+}
+
 inline float sig_fastMod1f(float x) {
     int32_t ix = (int32_t) x;
     float r = x - (float) ix;
-    return r + (r < 0.0f);
+    r += (float) (r < 0.0f);
+
+    // Tiny negative values can round up to exactly 1.0.
+    return r < 1.0f ? r : 0.0f;
 }
 
 inline float sig_flooredfmodf(float numer, float denom) {
@@ -4430,18 +5597,37 @@ inline float sig_osc_Oscillator_wrapPhase(float phase) {
     return sig_fastMod1f(phase);
 }
 
-inline void sig_osc_Oscillator_accumulatePhase(
-    float* phaseAccumulator, float frequency, float sampleRate) {
-    float phaseStep = frequency / sampleRate;
-    float phase = *phaseAccumulator + phaseStep;
+inline float sig_osc_Oscillator_normalizedPhase(uint32_t phaseAccumulator) {
+    // Only use the top 24 bits. Converting all 32 could round up to 1.0.
+    return (float) (phaseAccumulator >> 8) * (1.0f / 16777216.0f);
+}
 
-    *phaseAccumulator = sig_osc_Oscillator_wrapPhase(phase);
+inline uint32_t sig_osc_Oscillator_phaseIncrement(float cycles) {
+    // The integer cast below is only valid from -0.5 up to 0.5 cycles.
+    // Negating the condition catches NaN, too.
+    if (!(cycles >= -0.5f && cycles < 0.5f)) {
+        cycles -= roundf(cycles);
+        if (!(cycles >= -0.5f && cycles < 0.5f)) {
+            // This is either NaN or 0.5, which is the same phase as -0.5.
+            cycles = cycles == 0.5f ? -0.5f : 0.0f;
+        }
+    }
+
+    return (uint32_t) (int32_t) (cycles * 4294967296.0f);
+}
+
+inline void sig_osc_Oscillator_accumulatePhase(
+    uint32_t* phaseAccumulator, float frequency, float sampleRate) {
+    // Dividing separately lets the compiler move the division out of loops.
+    *phaseAccumulator += sig_osc_Oscillator_phaseIncrement(
+        frequency * (1.0f / sampleRate));
 }
 
 inline float sig_osc_Wavetable_generate(
     struct sig_osc_Wavetable* self, float frequency,
     float phaseOffset, float sampleRate, float* eocOut) {
-    float modulatedPhase = self->phaseAccumulator + phaseOffset;
+    float modulatedPhase = sig_osc_Oscillator_normalizedPhase(
+        self->phaseAccumulator) + phaseOffset;
     *eocOut = sig_osc_Oscillator_eoc(modulatedPhase);
     modulatedPhase = sig_osc_Oscillator_wrapPhase(modulatedPhase);
     float sample = sig_Buffer_readLinearAtPhase(self->wavetable,
@@ -4459,7 +5645,8 @@ inline float sig_osc_WavetableBank_generate(
         // TODO: Precompute this.
         float numTables = (float) self->wavetables->length;
         // TODO: Reduce duplication with sig_osc_Wavetable
-        float modulatedPhase = self->phaseAccumulator + phaseOffset;
+        float modulatedPhase = sig_osc_Oscillator_normalizedPhase(
+            self->phaseAccumulator) + phaseOffset;
         *eocOut = sig_osc_Oscillator_eoc(modulatedPhase);
         modulatedPhase = sig_fastMod1f(modulatedPhase);
         float scaledTableIdx = tableIndex * numTables;
@@ -4471,13 +5658,10 @@ inline float sig_osc_WavetableBank_generate(
         return sample;
 }
 
-inline float sig_osc_AdditiveWavetableBank_generate(
-    struct sig_osc_AdditiveWavetableBank* self, float frequency,
-    float phaseOffset, float tableIndex, float sampleRate, float* eocOut) {
+inline float sig_osc_AdditiveWavetableBank_readAtPhase(
+    struct sig_osc_AdditiveWavetableBank* self, float frequency, float phase,
+    float tableIndex) {
     float waveIdx = tableIndex * (float) self->wavetables->numShapes;
-    float modulatedPhase = self->phaseAccumulator + phaseOffset;
-    *eocOut = sig_osc_Oscillator_eoc(modulatedPhase);
-    modulatedPhase = sig_osc_Oscillator_wrapPhase(modulatedPhase);
 
     // Logarithms are expensive, so the level is only
     // recalculated when the frequency changes.
@@ -4487,12 +5671,125 @@ inline float sig_osc_AdditiveWavetableBank_generate(
         self->previousFrequency = frequency;
     }
 
-    float sample = sig_AdditiveWavetableBank_readLinearAtPhase(
-        self->wavetables, self->level, waveIdx, modulatedPhase);
+    return sig_AdditiveWavetableBank_readLinearAtPhase(self->wavetables,
+        self->level, waveIdx, phase);
+}
+
+inline float sig_osc_AdditiveWavetableBank_generate(
+    struct sig_osc_AdditiveWavetableBank* self, float frequency,
+    float phaseOffset, float tableIndex, float sampleRate, float* eocOut) {
+    float modulatedPhase = sig_osc_Oscillator_normalizedPhase(
+        self->phaseAccumulator) + phaseOffset;
+    *eocOut = sig_osc_Oscillator_eoc(modulatedPhase);
+    float sample = sig_osc_AdditiveWavetableBank_readAtPhase(self, frequency,
+        sig_osc_Oscillator_wrapPhase(modulatedPhase), tableIndex);
     sig_osc_Oscillator_accumulatePhase(&self->phaseAccumulator,
         frequency, sampleRate);
 
     return sample;
+}
+
+inline float sig_osc_RatioPhasor_followReference(
+    struct sig_osc_RatioPhasor* self, float reference) {
+    // Remove the jump when the reference wraps around.
+    float delta = reference - self->previousReference;
+    float wraps = roundf(delta);
+    delta -= wraps;
+    self->previousReference = reference;
+
+    uint32_t cycleInPeriod = self->cycleInPeriod;
+    if (wraps < 0.0f) {
+        self->cycle++;
+        cycleInPeriod = cycleInPeriod + 1 < self->period ?
+            cycleInPeriod + 1 : 0;
+    } else if (wraps > 0.0f) {
+        self->cycle--;
+        cycleInPeriod = cycleInPeriod > 0 ?
+            cycleInPeriod - 1 : self->period - 1;
+    }
+    self->cycleInPeriod = cycleInPeriod;
+
+    return delta;
+}
+
+inline void sig_osc_RatioPhasor_correctPhase(
+    struct sig_osc_RatioPhasor* self, float reference) {
+    float locked = ((float) self->cycleInPeriod + reference) * self->ratio;
+    float error = locked - sig_osc_Oscillator_normalizedPhase(self->phase);
+    error -= roundf(error);
+    self->phase += sig_osc_Oscillator_phaseIncrement(
+        error * self->correction);
+}
+
+inline float sig_osc_RatioPhasor_generate(struct sig_osc_RatioPhasor* self,
+    float reference, float numerator, float denominator, float octaves) {
+    // Calculating the ratio is slow. Only do it when something changes.
+    if (numerator != self->previousNumerator ||
+        denominator != self->previousDenominator ||
+        octaves != self->previousOctaves) {
+        sig_osc_RatioPhasor_calculateRatio(self, numerator, denominator,
+            octaves);
+    }
+
+    float increment = self->ratio *
+        sig_osc_RatioPhasor_followReference(self, reference);
+    bool isLimited = fabsf(increment) > self->maxIncrement;
+    if (isLimited) {
+        increment = copysignf(self->maxIncrement, increment);
+    }
+    self->phase += sig_osc_Oscillator_phaseIncrement(increment);
+
+    if (!isLimited && self->locksToReference) {
+        sig_osc_RatioPhasor_correctPhase(self, reference);
+    }
+
+    return sig_osc_Oscillator_normalizedPhase(self->phase);
+}
+
+inline float sig_osc_PeakFrequency_generate(
+    struct sig_osc_PeakFrequency* self, float phase, float sampleRate) {
+    // Remove the jump when the phase wraps around.
+    float delta = phase - self->previousPhase;
+    delta -= roundf(delta);
+    float frequency = self->hasPreviousPhase ?
+        fabsf(delta) * sampleRate : 0.0f;
+    self->previousPhase = phase;
+    self->hasPreviousPhase = true;
+
+    float releasedPeak = self->peak * self->release;
+    self->peak = frequency > releasedPeak ? frequency : releasedPeak;
+
+    return self->peak;
+}
+
+inline float sig_osc_ClockPhasor_generate(struct sig_osc_ClockPhasor* self,
+    float pulse, float threshold) {
+    self->samplesSinceLastPulse++;
+
+    if (pulse >= threshold && self->previousPulse < threshold) {
+        if (self->hasPulsed) {
+            float period = (float) self->samplesSinceLastPulse;
+            float phase = sig_osc_Oscillator_normalizedPhase(self->phase);
+            float error = roundf(phase) - phase;
+            self->increment = 1.0f / period;
+            self->correction = error / period;
+            self->correctionRemaining = self->samplesSinceLastPulse;
+        }
+
+        self->hasPulsed = true;
+        self->samplesSinceLastPulse = 0;
+    }
+    self->previousPulse = pulse;
+
+    uint32_t phase = self->phase;
+    float increment = self->increment;
+    if (self->correctionRemaining > 0) {
+        increment += self->correction;
+        self->correctionRemaining--;
+    }
+    self->phase = phase + sig_osc_Oscillator_phaseIncrement(increment);
+
+    return sig_osc_Oscillator_normalizedPhase(phase);
 }
 
 inline void sig_osc_FastLFSine_setFrequency(

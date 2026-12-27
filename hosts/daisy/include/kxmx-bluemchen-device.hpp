@@ -71,6 +71,7 @@ namespace bluemchen {
         void Init(struct sig_AudioSettings* audioSettings,
             struct sig_dsp_SignalEvaluator* evaluator) {
             board.Init(audioSettings->blockSize, audioSettings->sampleRate);
+            audioSettings->sampleRate = board.audio.GetSampleRate();
             InitADCController();
 
             hardware = {
