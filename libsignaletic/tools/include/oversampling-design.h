@@ -16,8 +16,8 @@ extern "C" {
 #define sig_design_PASSBAND_EDGE (20000.0 / 48000.0)
 
 /**
- * The number of intervals in the frequency grid on which the design functions
- * measure a band of a filter's response.
+ * The number of intervals in the frequency grid used to measure a filter's
+ * response.
  */
 #define sig_design_MEASUREMENT_GRID_SIZE 20000
 
@@ -32,16 +32,15 @@ extern "C" {
 #define sig_design_REMEZ_GRID_SIZE 16384
 
 /**
- * The number of iterations before stopping the Remez exchange and
- * reporting a failure to converge.
+ * The number of iterations after which the Remez exchange fails if it hasn't
+ * converged.
  */
 #define sig_design_REMEZ_MAX_ITERATIONS 100
 
 /**
  * @brief The working memory of the Remez exchange.
  *
- * A caller can pass one workspace to every design function call, without
- * initialising or clearing it.
+ * It does not need to be initialised, and can be reused for every design.
  */
 struct sig_design_RemezWorkspace {
     /**
@@ -76,8 +75,8 @@ struct sig_design_RemezWorkspace {
  * @brief Solves a system of linear equations by Gaussian elimination with
  * partial pivoting.
  *
- * @param augmented the system's augmented matrix, as size rows of size + 1
- * values, which the function overwrites
+ * @param augmented the system's augmented matrix, with size rows of size + 1
+ * values. Its contents are overwritten
  * @param size the number of equations and unknowns
  * @param solution an array that receives the size unknowns
  * @param status the result. SIG_ERROR_INVALID_ARGUMENT if the system has no
@@ -95,8 +94,8 @@ void sig_design_solveLinearSystem(double* SIG_RESTRICT augmented, size_t size,
  * @param type the kind of half-band filter
  * @param coefficients the stage's table
  * @param numCoefficients the number of values in the table
- * @param stageIndex the stage's position in its design, where stage 0
- * converts between the base rate and twice the base rate
+ * @param stageIndex the stage's index in its design. Stage 0 converts between
+ * the base rate and twice the base rate
  * @return double the largest deviation, as a linear gain
  */
 double sig_design_halfband_passbandDeviation(
@@ -113,8 +112,8 @@ double sig_design_halfband_passbandDeviation(
  * @param type the kind of half-band filter
  * @param coefficients the stage's table
  * @param numCoefficients the number of values in the table
- * @param stageIndex the stage's position in its design, where stage 0
- * converts between the base rate and twice the base rate
+ * @param stageIndex the stage's index in its design. Stage 0 converts between
+ * the base rate and twice the base rate
  * @return double the largest linear gain
  */
 double sig_design_halfband_stopbandDeviation(
@@ -124,21 +123,18 @@ double sig_design_halfband_stopbandDeviation(
 /**
  * @brief Designs the table of one stage of an oversampling design.
  *
- * The function finds the smallest table that meets the attenuation after its
- * values are rounded to float.
+ * Finds the smallest table that meets the attenuation after its values are
+ * rounded to float.
  *
- * An FIR table is an equiripple design, in the form used by
- * sig_filter_halfbandFIR_interpolate. Value k is twice the tap 2k + 1
- * places from the centre tap.
- *
- * An IIR table is an elliptic design consisting of the coefficients of its
- * first-order allpass sections in ascending order.
+ * An FIR table is an equiripple design, in the form described for
+ * sig_filter_halfbandFIR_interpolate(). An IIR table is an elliptic design, in
+ * the form described for sig_filter_halfbandIIR_interpolate().
  *
  * @param workspace the working memory for an FIR design, or NULL for an IIR
  * design
  * @param type the kind of half-band filter
- * @param stageIndex the stage's position in its design, where stage 0
- * converts between the base rate and twice the base rate
+ * @param stageIndex the stage's index in its design. Stage 0 converts between
+ * the base rate and twice the base rate
  * @param attenuation the least stopband attenuation, in decibels
  * @param coefficients an array that receives the table
  * @param capacity the number of values that the array has room for
@@ -155,8 +151,8 @@ size_t sig_design_halfband_designStage(
 /**
  * @brief Fills an oversampling design with a table for each stage.
  *
- * Writes the stages' tables consecutively into storage and points each
- * stage at its table. The design is valid only as long as storage is.
+ * The design's stages point to their tables in storage, which must last as
+ * long as the design does.
  *
  * @param workspace the working memory for an FIR design, or NULL for an IIR
  * design
@@ -179,9 +175,8 @@ void sig_design_oversamplingDesign(
  * @brief Measures the passband ripple of a round trip through an
  * oversampling design.
  *
- * A round trip upsamples through the design's first numStages stages and
- * downsamples back through them. The function multiplies the stages' gains,
- * ignoring the images and aliases that the stages don't fully reject.
+ * A round trip upsamples through the design's first numStages stages, then
+ * downsamples back through them. Images and aliases are ignored.
  *
  * @param design the design to measure
  * @param numStages the number of stages in each direction

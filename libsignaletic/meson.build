@@ -137,7 +137,7 @@ if not ['emscripten', 'windows'].contains(host_machine.system())
         link_args: '-lm'
     )
 
-    # Compile Unity Unity with double support.
+    # Compile Unity with double support.
     unity_double_dep = declare_dependency(
         compile_args: '-DUNITY_INCLUDE_DOUBLE',
         include_directories: include_directories(

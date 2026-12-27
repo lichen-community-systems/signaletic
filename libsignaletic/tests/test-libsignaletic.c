@@ -4734,7 +4734,7 @@ void test_sig_dsp_Sequencer_invalidSequence(void) {
 
 void test_sig_filter_allpass_impulseResponse(void) {
     // The section (a + z^-1) / (1 + a * z^-1) has the impulse response
-    // h[0] = a and h[n] = (1 - a^2) * (-a)^(n - 1) for n of 1 and above.
+    // h[0] = a and h[n] = (1 - a^2) * (-a)^(n - 1) for n >= 1.
     float a = 0.6f;
     float previousX = 0.0f;
     float previousY = 0.0f;
@@ -4787,8 +4787,8 @@ void halfbandFIRTaps(const struct sig_filter_HalfbandStage* stage,
     }
 }
 
-// Writes 2 * length samples, consisting of the input with a zero after
-// each sample, convolved with twice the stage's half-band filter.
+// Inserts a zero after each input sample, then convolves the result with twice
+// the stage's half-band filter. Writes 2 * length samples.
 void referenceHalfbandFIRInterpolate(
     const struct sig_filter_HalfbandStage* stage, const double* in,
     size_t length, double* out) {
@@ -4833,9 +4833,8 @@ void test_sig_filter_halfbandFIR_interpolate_matchesConvolution(void) {
     }
 }
 
-// Writes length samples consisting of 2 * length input samples
-// convolved with the stage's half-band filter, with every second
-// result discarded.
+// Convolves 2 * length input samples with the stage's half-band filter, then
+// discards every second result. Writes length samples.
 void referenceHalfbandFIRDecimate(
     const struct sig_filter_HalfbandStage* stage, const double* in,
     size_t length, double* out) {
@@ -4904,8 +4903,7 @@ void test_sig_filter_halfbandFIR_perSampleCalls(void) {
     sig_filter_halfbandFIR_decimate(stage->coefficients, numTaps, evenLine,
         oddLine, HALFBAND_TEST_LENGTH, decimatedBlock);
 
-    // Each call's line starts one sample later, so its history is the
-    // samples before the one new sample.
+    // Process one sample at a time, starting each line one sample later.
     for (size_t n = 0; n < HALFBAND_TEST_LENGTH; n++) {
         sig_filter_halfbandFIR_interpolate(stage->coefficients, numTaps,
             &evenLine[n], 1, &interpolatedSamples[2 * n]);
@@ -4951,9 +4949,8 @@ void applyHalfbandAllpassSection(double a, double* signal, size_t length) {
 double referenceHalfbandIIRDelayed[OVERSAMPLING_TEST_MAX_LENGTH];
 
 // Applies the transfer function 0.5 * (A0(z^2) + z^-1 * A1(z^2)) to up to
-// OVERSAMPLING_TEST_MAX_LENGTH samples.
-// A0 is the cascade of the allpass sections with even-indexed coefficients.
-// A1 is the cascade of the sections with odd-indexed coefficients.
+// OVERSAMPLING_TEST_MAX_LENGTH samples. A0 and A1 are the cascades of allpass
+// sections with even-indexed and odd-indexed coefficients.
 void referenceHalfbandIIR(const struct sig_filter_HalfbandStage* stage,
     const double* in, size_t length, double* out) {
     double* delayed = referenceHalfbandIIRDelayed;
@@ -5101,7 +5098,7 @@ size_t countingAllocator_numAllocations = 0;
 size_t countingAllocator_numFrees = 0;
 // The sum of the sizes of every request.
 size_t countingAllocator_numBytes = 0;
-// The number of the request to refuse, counting from 1, or 0 to not refuse any.
+// Which request to refuse, counting from 1, or 0 for none.
 size_t countingAllocator_failingRequest = 0;
 
 void* countingAllocator_malloc(struct sig_Allocator* allocator, size_t size) {
@@ -5158,7 +5155,7 @@ void destroyUpsampler(struct sig_Allocator* allocator, void* object) {
     sig_Upsampler_destroy(allocator, (struct sig_Upsampler*) object);
 }
 
-// Refuses a constructor's allocation requests, then lets it succeed.
+// Refuses each of a constructor's allocations in turn, then lets it succeed.
 void testAssertConstructorReportsFailedAllocations(
     OversamplingConstructor construct, OversamplingDestructor destroy,
     const struct sig_OversamplingDesign* design) {
@@ -5297,9 +5294,8 @@ void delaySignal(double* signal, size_t length, size_t delay) {
     }
 }
 
-// Computes an upsampler's output by inserting zeros and filtering at the
-// higher rate, in double precision, independently of the library's polyphase
-// implementation.
+// Calculates an upsampler's expected output without using the library's
+// filters. Inserts zeros and filters at the higher rate, in double precision.
 void referenceUpsample(const struct sig_OversamplingDesign* design,
     size_t numStages, size_t lastStageDelay, const float* in, size_t length,
     double* out) {
@@ -5375,9 +5371,9 @@ void test_sig_Upsampler_generate_matchesReference(void) {
     }
 }
 
-// Computes a downsampler's output by filtering at the higher rate and
-// discarding every second sample, in double precision, independently of the
-// library's polyphase implementation.
+// Calculates a downsampler's expected output without using the library's
+// filters. Filters at the higher rate in double precision, and discards every
+// second sample.
 void referenceDownsample(const struct sig_OversamplingDesign* design,
     size_t numStages, const float* in, size_t length, double* out) {
     double* current = referenceBlocks[0];
@@ -5954,9 +5950,9 @@ void destroyMeasurementContext(void) {
     sig_AudioSettings_destroy(&allocator, measurementAudioSettings);
 }
 
-void processWithSoftClip(void* node, const float* in, size_t length,
+void processWithSoftClip(void* signal, const float* in, size_t length,
     float* out) {
-    struct sig_dsp_SoftClip* softClip = (struct sig_dsp_SoftClip*) node;
+    struct sig_dsp_SoftClip* softClip = (struct sig_dsp_SoftClip*) signal;
     const size_t blockSize = softClip->signal.audioSettings->blockSize;
 
     if (softClip->oversampler != NULL) {
@@ -6088,8 +6084,7 @@ void test_sig_SignalContext_newOversampled_scalesAudioSettings(void) {
         oversampledContext->audioSettings->blockSize);
     TEST_ASSERT_EQUAL_size_t(audioSettings->numChannels,
         oversampledContext->audioSettings->numChannels);
-    // The context's silence and unity signals have blocks at the
-    // oversampled block size.
+    // The silence and unity signals should use the oversampled block size.
     testAssertBufferIsSilent(&allocator,
         oversampledContext->silence->outputs.main,
         4 * audioSettings->blockSize);
@@ -6226,9 +6221,8 @@ void test_sig_dsp_Downsample_new_rejectsInvalidArguments(void) {
     sig_SignalContext_destroyOversampled(&allocator, quadrupleContext);
 }
 
-// Runs a tone through an oversampled SoftClip node and through a region
-// containing an unmodified SoftClip node between the two boundary nodes
-// in one signal list. Asserts that both produce the same samples.
+// Checks that an oversampled SoftClip has the same output as an ordinary
+// SoftClip placed between an Upsample and a Downsample Signal.
 void testAssertRegionMatchesOversampledSoftClip(size_t designIdx,
     size_t numStages, float threshold) {
     const struct sig_OversamplingDesign* design =
@@ -6308,10 +6302,10 @@ void test_sig_dsp_oversampledRegion_matchesOversampledSoftClip(void) {
     destroyMeasurementContext();
 }
 
-// The oversampled context that the boundary node constructors use below.
+// The oversampled context used by the constructors below.
 struct sig_SignalContext* boundaryTestOversampledContext;
 
-void* newUpsampleNode(struct sig_Allocator* allocator,
+void* newUpsampleSignal(struct sig_Allocator* allocator,
     const struct sig_OversamplingDesign* design, uint8_t factor,
     size_t maxBlockSize, struct sig_Status* status) {
     (void) factor;
@@ -6321,11 +6315,11 @@ void* newUpsampleNode(struct sig_Allocator* allocator,
         boundaryTestOversampledContext, design, status);
 }
 
-void destroyUpsampleNode(struct sig_Allocator* allocator, void* object) {
+void destroyUpsampleSignal(struct sig_Allocator* allocator, void* object) {
     sig_dsp_Upsample_destroy(allocator, (struct sig_dsp_Upsample*) object);
 }
 
-void* newDownsampleNode(struct sig_Allocator* allocator,
+void* newDownsampleSignal(struct sig_Allocator* allocator,
     const struct sig_OversamplingDesign* design, uint8_t factor,
     size_t maxBlockSize, struct sig_Status* status) {
     (void) factor;
@@ -6335,25 +6329,25 @@ void* newDownsampleNode(struct sig_Allocator* allocator,
         boundaryTestOversampledContext, design, status);
 }
 
-void destroyDownsampleNode(struct sig_Allocator* allocator, void* object) {
+void destroyDownsampleSignal(struct sig_Allocator* allocator, void* object) {
     sig_dsp_Downsample_destroy(allocator,
         (struct sig_dsp_Downsample*) object);
 }
 
-void test_sig_dsp_boundaryNodes_reportFailedAllocation(void) {
+void test_sig_dsp_boundarySignals_reportFailedAllocation(void) {
     struct sig_Status status;
     sig_Status_init(&status);
     boundaryTestOversampledContext = sig_SignalContext_newOversampled(
         &allocator, context, 16, &status);
 
-    testAssertConstructorReportsFailedAllocations(newUpsampleNode,
-        destroyUpsampleNode, &sig_oversampling_fir90);
-    testAssertConstructorReportsFailedAllocations(newUpsampleNode,
-        destroyUpsampleNode, &sig_oversampling_iir90);
-    testAssertConstructorReportsFailedAllocations(newDownsampleNode,
-        destroyDownsampleNode, &sig_oversampling_fir90);
-    testAssertConstructorReportsFailedAllocations(newDownsampleNode,
-        destroyDownsampleNode, &sig_oversampling_iir90);
+    testAssertConstructorReportsFailedAllocations(newUpsampleSignal,
+        destroyUpsampleSignal, &sig_oversampling_fir90);
+    testAssertConstructorReportsFailedAllocations(newUpsampleSignal,
+        destroyUpsampleSignal, &sig_oversampling_iir90);
+    testAssertConstructorReportsFailedAllocations(newDownsampleSignal,
+        destroyDownsampleSignal, &sig_oversampling_fir90);
+    testAssertConstructorReportsFailedAllocations(newDownsampleSignal,
+        destroyDownsampleSignal, &sig_oversampling_iir90);
 
     sig_SignalContext_destroyOversampled(&allocator,
         boundaryTestOversampledContext);
@@ -6374,7 +6368,7 @@ void test_sig_dsp_oversampledRegion_unconnectedInputsAreSilent(void) {
     sig_fillWithValue(downsample->outputs.main, audioSettings->blockSize,
         1.0f);
 
-    // Each node reads a whole block of silence at its input's rate.
+    // Each Signal reads a whole block of silence at its input's rate.
     upsample->signal.generate(upsample);
     downsample->signal.generate(downsample);
 
@@ -6392,8 +6386,7 @@ void test_sig_dsp_oversampledRegion_unconnectedInputsAreSilent(void) {
     sig_SignalContext_destroyOversampled(&allocator, oversampledContext);
 }
 
-// Returns the number of bytes that a constructor requests from its
-// allocator.
+// Returns the number of bytes that a constructor allocates.
 size_t countRequestedBytes(OversamplingConstructor construct,
     OversamplingDestructor destroy,
     const struct sig_OversamplingDesign* design, uint8_t factor,
@@ -6411,7 +6404,7 @@ size_t countRequestedBytes(OversamplingConstructor construct,
     return numBytes;
 }
 
-void test_sig_dsp_boundaryNodes_allocateForBaseBlockSize(void) {
+void test_sig_dsp_boundarySignals_allocateForBaseBlockSize(void) {
     const size_t blockSize = audioSettings->blockSize;
     struct sig_Status status;
     sig_Status_init(&status);
@@ -6426,14 +6419,14 @@ void test_sig_dsp_boundaryNodes_allocateForBaseBlockSize(void) {
                 sig_SignalContext_newOversampled(&allocator, context, factor,
                     &status);
 
-            // Each node requests its struct, one output block, and a
+            // Each Signal allocates its struct, one output block, and a
             // cascade whose maximum block size is the base block size.
             TEST_ASSERT_EQUAL_size_t_MESSAGE(
                 sizeof(struct sig_dsp_Upsample) +
                 blockSize * factor * sizeof(float) +
                 countRequestedBytes(newUpsampler, destroyUpsampler, design,
                     factor, blockSize),
-                countRequestedBytes(newUpsampleNode, destroyUpsampleNode,
+                countRequestedBytes(newUpsampleSignal, destroyUpsampleSignal,
                     design, factor, blockSize),
                 oversamplingCaseMessage(i, numStages, "Upsample stages",
                     numStages));
@@ -6442,7 +6435,7 @@ void test_sig_dsp_boundaryNodes_allocateForBaseBlockSize(void) {
                 blockSize * sizeof(float) +
                 countRequestedBytes(newDownsampler, destroyDownsampler,
                     design, factor, blockSize),
-                countRequestedBytes(newDownsampleNode, destroyDownsampleNode,
+                countRequestedBytes(newDownsampleSignal, destroyDownsampleSignal,
                     design, factor, blockSize),
                 oversamplingCaseMessage(i, numStages, "Downsample stages",
                     numStages));
@@ -6661,9 +6654,9 @@ int main(void) {
     RUN_TEST(test_sig_dsp_Upsample_new_rejectsInvalidArguments);
     RUN_TEST(test_sig_dsp_Downsample_new_rejectsInvalidArguments);
     RUN_TEST(test_sig_dsp_oversampledRegion_matchesOversampledSoftClip);
-    RUN_TEST(test_sig_dsp_boundaryNodes_reportFailedAllocation);
+    RUN_TEST(test_sig_dsp_boundarySignals_reportFailedAllocation);
     RUN_TEST(test_sig_dsp_oversampledRegion_unconnectedInputsAreSilent);
-    RUN_TEST(test_sig_dsp_boundaryNodes_allocateForBaseBlockSize);
+    RUN_TEST(test_sig_dsp_boundarySignals_allocateForBaseBlockSize);
 
     return UNITY_END();
 }

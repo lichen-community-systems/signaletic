@@ -1,6 +1,6 @@
 # Oversampling Table Tools
 
-These tools design and check Signaletic's oversampling filter tables. 
+These tools design and check Signaletic's oversampling filter tables.
 
 ## Regenerating the tables
 

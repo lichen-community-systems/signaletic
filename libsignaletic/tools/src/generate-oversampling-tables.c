@@ -13,7 +13,7 @@ struct sig_design_Target {
     /**
      * @brief The design's name.
      *
-     * Will be prefixed with sig_oversampling_* in the table names.
+     * The table names start with sig_oversampling_, followed by this name.
      */
     const char* name;
 
@@ -62,8 +62,6 @@ static bool checkRipple(const struct sig_design_Target* target,
 }
 
 // Designs the tables for one target.
-// The stage search accepts a table only when its rounded values meet
-// the stopband attenuation.
 static bool designTarget(const struct sig_design_Target* target,
     float* tableStorage, struct sig_OversamplingDesign* design) {
     struct sig_Status status;

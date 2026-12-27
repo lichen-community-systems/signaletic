@@ -5,10 +5,8 @@
 static daisy::DaisySeed hw;
 static tickClock testClock;
 
-// daisy::System::GetUs() divides a 32-bit tick count by the number of ticks
-// in a microsecond. Its value wraps to 0 every 17.9 seconds at 480 MHz.
-// A time measured across that point will be wrong. This clock counts the
-// ticks between its readings.
+// At 480 MHz, daisy::System::GetUs() returns to 0 every 17.9 seconds. Any time
+// measured across that point will be wrong. This clock keeps counting instead.
 static uint32_t microseconds() {
     return tickClock_read(&testClock, daisy::System::GetTick(),
         daisy::System::GetTickFreq() / 1000000);

@@ -31,7 +31,7 @@ Signaletic has three layers, and each layer has its own naming form:
 
 1. Stateless functions have lowerCamelCase names, such as `sig_filter_onepole`. They do not keep state or allocate memory.
 2. Stateful objects keep their state in a struct with an UpperCamelCase name. The caller allocates the struct. The object's `_init(self, ...)` function zeroes the state and stores configuration, and does not allocate memory. The object's processing functions update the state.
-3. Signal nodes are structs named `sig_dsp_X`. A node struct contains a `signal` member, an `outputs` member, an `inputs` member if the node reads signals, and a `parameters` member if the node has scalar settings. Each node provides `_new`, `_init`, `_generate`, and `_destroy` functions.
+3. Signals are structs named `sig_dsp_X`. A Signal's struct contains a `signal` member, an `outputs` member, an `inputs` member if the Signal reads other signals, and a `parameters` member if the Signal has scalar settings. Each Signal provides `_new`, `_init`, `_generate`, and `_destroy` functions.
 
 ### Inline functions
 
@@ -156,8 +156,8 @@ This rule is about who acts, not about word order. A sentence does not have to s
 
 Keep sentences short. Define each term in its own sentence, and avoid long chains of qualifications.
 
-- Not "A frequency change recalculates the coefficients," but "When the frequency input changes, the OnePole node recalculates its filter coefficients."
-- Not "Unconnected inputs are fed silence," but "The node's init function connects each unconnected input to the signal context's silence signal."
+- Not "A frequency change recalculates the coefficients," but "When the frequency input changes, the OnePole Signal recalculates its filter coefficients."
+- Not "Unconnected inputs are fed silence," but "The Signal's init function connects each unconnected input to the signal context's silence signal."
 - Keep "Delaying a saw by half a cycle negates its odd harmonics." It states a mathematical fact, and nothing in the program acts.
 - Keep "The gate is delayed by a block." The reader needs to know the delay, not which code causes it.
 

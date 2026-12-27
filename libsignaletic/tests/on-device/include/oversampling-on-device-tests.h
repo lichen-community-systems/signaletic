@@ -40,7 +40,7 @@ void tickClock_init(struct tickClock* self, uint32_t tick);
 /**
  * @brief Reads a tick clock.
  *
- * The caller must read the clock more frequently than the timer wraps around.
+ * Read the clock at least once each time the timer wraps around.
  *
  * @param self the clock to read
  * @param tick the timer's current value
@@ -52,7 +52,7 @@ uint32_t tickClock_read(struct tickClock* self, uint32_t tick,
     uint32_t ticksPerMicrosecond);
 
 /**
- * @brief Runs the on-device oversampling.
+ * @brief Runs the on-device oversampling tests.
  *
  * @param clock the clock used for timing round trips
  * @return the number of tests that failed

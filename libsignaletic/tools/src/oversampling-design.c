@@ -106,9 +106,8 @@ static double sig_design_allpassPhase(double a, double frequency) {
 
 // Returns the gain of a two-path allpass half-band filter at a frequency in
 // radians per sample, which is the cosine of half the phase difference
-// between its branches. The sections with even-indexed coefficients form one
-// branch. The sections with odd-indexed coefficients form the other, which
-// also has a one-sample delay.
+// between its branches. The even-indexed coefficients form one branch. The
+// odd-indexed coefficients form the other, which is also delayed by one sample.
 static double sig_design_halfbandIIR_response(const float* coefficients,
     size_t numCoefficients, double frequency) {
     double difference = frequency;
@@ -258,10 +257,9 @@ static size_t sig_design_remez_findExtrema(const double* error, size_t length,
     return numExtrema;
 }
 
-// Replaces the extremal points with the error's alternating extrema.
-// When the error has more extrema than points, the function discards
-// the smaller of the first and the last until the numbers match.
-// Returns false if the error has too few extrema.
+// Replaces the extremal points with the error's alternating extrema. If there
+// are more extrema than points, discards the smaller of the first and the last
+// until the numbers match. Returns false if there are too few extrema.
 static bool sig_design_remez_exchangePoints(
     struct sig_design_RemezWorkspace* workspace, size_t count) {
     const double* error = workspace->error;
@@ -290,10 +288,9 @@ static bool sig_design_remez_exchangePoints(
     return true;
 }
 
-// Finds the coefficients that minimise the largest difference between one
-// and the amplitude of sig_design_remez_amplitude, from zero to an edge
-// frequency in radians per sample. The coefficients are the first
-// numCoefficients values of the workspace's solution.
+// Finds the coefficients that keep the filter's amplitude as close to one as
+// possible, from zero to an edge frequency in radians per sample. They are the
+// first numCoefficients values of the workspace's solution.
 static void sig_design_remezOneBand(
     struct sig_design_RemezWorkspace* workspace, size_t numCoefficients,
     double edge, struct sig_Status* status) {

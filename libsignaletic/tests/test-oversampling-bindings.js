@@ -422,20 +422,20 @@ for (const name of DESIGN_NAMES) {
     });
 }
 
-const BOUNDARY_NODES = [
+const BOUNDARY_SIGNALS = [
     {name: "Upsample", cascade: "upsampler"},
     {name: "Downsample", cascade: "downsampler"}
 ];
 
-for (const {name, cascade} of BOUNDARY_NODES) {
+for (const {name, cascade} of BOUNDARY_SIGNALS) {
     test(name + "_new reports contexts with the same block size", () => {
         const context = newContext();
         const status = sig.Status_new(allocator);
 
-        const node = sig.dsp[name + "_new"](allocator, context, context,
+        const signal = sig.dsp[name + "_new"](allocator, context, context,
             getDesign("fir60"), status);
 
-        assert.equal(Module.getPointer(node), 0);
+        assert.equal(Module.getPointer(signal), 0);
         assert.equal(status.result, Module.SIG_ERROR_INVALID_ARGUMENT);
     });
 
@@ -444,10 +444,10 @@ for (const {name, cascade} of BOUNDARY_NODES) {
         const region = sig.SignalContext_newOversampled(allocator, context,
             2, Module.NULL);
 
-        const node = sig.dsp[name + "_new"](allocator, context, region,
+        const signal = sig.dsp[name + "_new"](allocator, context, region,
             getDesign("fir60"), Module.NULL);
 
-        assert.notEqual(Module.getPointer(node[cascade]), 0);
+        assert.notEqual(Module.getPointer(signal[cascade]), 0);
     });
 }
 
@@ -478,8 +478,8 @@ test("Downsample_init connects the input to the oversampled context's " +
     assert.equal(downsample.inputs.source, region.silence.outputs.main);
 });
 
-for (const {name} of BOUNDARY_NODES) {
-    test(name + "_destroy frees the node's memory", () => {
+for (const {name} of BOUNDARY_SIGNALS) {
+    test(name + "_destroy frees the Signal's memory", () => {
         const context = newContext();
         const region = sig.SignalContext_newOversampled(allocator, context,
             4, Module.NULL);
@@ -487,10 +487,10 @@ for (const {name} of BOUNDARY_NODES) {
         const status = sig.Status_new(allocator);
 
         for (let i = 0; i < 200; i++) {
-            const node = sig.dsp[name + "_new"](smallAllocator, context,
+            const signal = sig.dsp[name + "_new"](smallAllocator, context,
                 region, getDesign("fir90"), status);
             assert.equal(status.result, Module.SIG_RESULT_SUCCESS);
-            sig.dsp[name + "_destroy"](smallAllocator, node);
+            sig.dsp[name + "_destroy"](smallAllocator, signal);
         }
 
         sig.TLSFAllocator_destroy(smallAllocator);

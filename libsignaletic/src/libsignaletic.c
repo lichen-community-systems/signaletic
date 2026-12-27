@@ -349,10 +349,9 @@ void sig_filter_halfbandFIR_decimate(const float* SIG_RESTRICT taps,
     }
 }
 
-// Passes one sample through every second allpass section of a half-band IIR
-// filter's table, starting with the first coefficient.
-// The state contains each section's previous input, followed by the last
-// section's previous output.
+// Filters one sample with every second allpass section in a table, starting
+// with the first. The state contains each section's previous input, followed
+// by the last section's previous output.
 static inline float sig_filter_halfbandIIR_branch(
     const float* SIG_RESTRICT coefficients, size_t numSections,
     float* SIG_RESTRICT state, float x) {
@@ -1658,10 +1657,9 @@ static inline float sig_oversampling_cascadeDelay(
     return delay;
 }
 
-// Returns the number of samples that an FIR upsampler delays the input
-// of its last stage. With this delay, the latency of a round trip through
-// the upsampler and a downsampler is a whole number of samples at the lowest
-// rate.
+// Returns the delay, in samples, to apply to the input of an FIR upsampler's
+// last stage. It makes the latency of a round trip a whole number of samples
+// at the lowest rate.
 static inline size_t sig_oversampling_lastStageDelay(
     const struct sig_OversamplingDesign* design, size_t numStages) {
     if (design->type != SIG_FILTER_HALFBAND_FIR) {
@@ -1797,9 +1795,8 @@ void sig_Upsampler_init(struct sig_Upsampler* self) {
     self->samplesSinceDenormalCheck = 0;
 }
 
-// Makes room in an FIR line for a block of new samples after the history
-// starting at historyStart. If the block doesn't fit, the history is
-// moved to the front of the line and historyStart is reset to 0.
+// Makes room for a block of new samples after the history in an FIR line. If
+// the block doesn't fit, the history is moved to the front of the line.
 static inline void sig_oversampling_ensureContiguousSpace(float* line,
     size_t historyLength, size_t freeLength, size_t* historyStart,
     size_t length) {
@@ -1823,9 +1820,9 @@ static inline void sig_oversampling_copy(const float* SIG_RESTRICT source,
 
 #define sig_OVERSAMPLING_DENORMAL_CHECK_INTERVAL 64
 
-// Zeroes an IIR stage's filter memory when its magnitude is below 1e-15.
-// Without this check, memory decays into denormal values after the input
-// goes silent. Arithmetic on denormal values is slow on some processors.
+// Zeroes any values in an IIR stage's filter memory with a magnitude below
+// 1e-15. Otherwise, silent input makes them decay into denormal values, which
+// some processors handle slowly.
 static inline void sig_oversampling_flushState(float* SIG_RESTRICT state,
     size_t length) {
     const float threshold = 1e-15f;
@@ -1971,9 +1968,8 @@ static inline size_t sig_Downsampler_oddLineLength(
         self->maxBlockSize << stageIdx);
 }
 
-// Returns the number of samples in the filter memory of a stage.
-// For a FIR stage, memory is a line of even samples followed by a line
-// of odd samples.
+// Returns the number of samples in a stage's filter memory. For an FIR stage,
+// it contains a line of even samples, followed by a line of odd samples.
 static inline size_t sig_Downsampler_stateLength(struct sig_Downsampler* self,
     size_t stageIdx) {
     if (self->design->type == SIG_FILTER_HALFBAND_IIR) {
@@ -3530,8 +3526,7 @@ extern inline void sig_dsp_AdditiveWavetableBankOscillator_generate(
     float* SIG_RESTRICT eocOutput = FLOAT_ARRAY(self->outputs.eoc);
     float* SIG_RESTRICT mainOutput = FLOAT_ARRAY(self->outputs.main);
 
-    // The wavetables are assigned after construction,
-    // so they have to be read on every block.
+    // Read the wavetables on every block. They are assigned after construction.
     self->state.wavetables = self->wavetables;
 
     struct sig_osc_AdditiveWavetableBank state = self->state;
@@ -3819,8 +3814,7 @@ void sig_dsp_AdditiveWavetableBankReader_generate(void* signal) {
         self->previousPeakRelease = peakRelease;
     }
 
-    // The wavetables are assigned after construction and can be changed,
-    // so they have to be read on every block.
+    // Read the wavetables on every block. They are assigned after construction.
     struct sig_osc_AdditiveWavetableBank state = self->state;
     state.wavetables = self->wavetables;
     struct sig_osc_PeakFrequency peakFrequency = self->peakFrequency;
@@ -4231,9 +4225,8 @@ void sig_dsp_SoftClip_destroy(struct sig_Allocator* allocator,
 }
 
 
-// Returns the oversampling factor of a region's context,
-// i.e. its block size and sample rate divided by the base context's.
-// Returns 0 if the two ratios differ or are not 2, 4, 8, or 16.
+// Returns the ratio between the two contexts' block sizes and sample rates.
+// Returns 0 if they don't have the same ratio, or if it isn't 2, 4, 8, or 16.
 static inline uint8_t sig_dsp_oversamplingFactor(
     struct sig_SignalContext* context,
     struct sig_SignalContext* oversampledContext) {
@@ -5596,8 +5589,8 @@ void sig_dsp_SVF_Outputs_destroyAudioBlocks(
     sig_AudioBlock_destroy(allocator, outputs->all);
 }
 
-// Updates a state variable filter node's coefficients when either of its
-// control inputs has changed since the previous sample.
+// Updates a state variable filter's coefficients when either of its control
+// inputs has changed since the previous sample.
 static inline void sig_dsp_SVF_updateCoefficients(struct sig_filter_SVF* state,
     float frequency, float resonance, float sampleRate,
     float* previousFrequency, float* previousResonance) {

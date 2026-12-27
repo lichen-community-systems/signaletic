@@ -70,9 +70,8 @@ double saturationAliasLimit(size_t designIdx, size_t numStages) {
 }
 
 double dftBinMagnitude(const float* signal, size_t length, size_t bin) {
-    // A rotation by the bin's angle generates each cosine and sine from the
-    // previous ones. Its rounding error stays below 1e-11 over the signal
-    // lengths that the tests use.
+    // Calculates each cosine and sine by rotating the previous ones. The
+    // rounding error stays below 1e-11 for the lengths used in the tests.
     const double angle = 2.0 * OVERSAMPLING_TEST_PI * (double) bin /
         (double) length;
     const double stepCosine = cos(angle);
@@ -98,7 +97,7 @@ double dftBinMagnitude(const float* signal, size_t length, size_t bin) {
 void fillWithTone(float* buffer, size_t length, size_t numCycles,
     size_t period) {
     for (size_t n = 0; n < length; n++) {
-        // Reducing the phase to one period keeps it exact for a long buffer.
+        // Wrapping the phase keeps it exact in long buffers.
         const size_t phase = (numCycles * n) % period;
         buffer[n] = (float) sin(2.0 * OVERSAMPLING_TEST_PI * (double) phase /
             (double) period);
@@ -180,8 +179,8 @@ double measureWorstImage(struct sig_Upsampler* upsampler, size_t bin,
         dftBinMagnitude(window, windowLength, bin));
 }
 
-// Returns the level at which a downsampler passes a tone at its input rate
-// to a bin of its output, as a ratio of amplitudes.
+// Returns the amplitude in one of a downsampler's output bins when its input is
+// a tone with an amplitude of 1.0.
 static double measureFoldedTone(struct sig_Downsampler* downsampler,
     size_t toneBin, size_t bin, float* in, float* out) {
     const size_t factor = downsampler->factor;
@@ -296,8 +295,8 @@ double measureDownsamplerLatency(struct sig_Downsampler* downsampler,
     return weightedSum / sum / (double) factor;
 }
 
-// Returns the largest component of a window up to the bin of 20 kHz that is
-// not a harmonic of a tone, as a ratio to the tone's fundamental.
+// Returns the largest component up to 20 kHz that isn't a harmonic of a tone,
+// as a ratio to the tone's fundamental.
 static double measureWorstInharmonic(const float* window, size_t bin) {
     // 20 kHz at a base rate of 48 kHz, rounded down to a whole bin.
     const size_t lastBin = MEASUREMENT_WINDOW_LENGTH * 20 / 48;

@@ -173,9 +173,8 @@ static void test_sig_Oversampler_roundTripTime(void) {
         for (size_t numStages = 1; numStages <= sig_OVERSAMPLING_MAX_STAGES;
             numStages++) {
             for (size_t j = 0; j < NUM_TIMING_BLOCK_SIZES; j++) {
-                // A cascade's buffer lengths depend on its maximum block
-                // size, so each block size is timed on an oversampler
-                // constructed for it.
+                // Use a new oversampler for each block size. Its buffer
+                // lengths depend on the maximum block size.
                 struct sig_Oversampler* oversampler = newOversampler(i,
                     numStages, timingBlockSizes[j]);
                 uint32_t time = timeRoundTrip(oversampler,
@@ -431,7 +430,7 @@ void tickClock_init(struct tickClock* self, uint32_t tick) {
 
 uint32_t tickClock_read(struct tickClock* self, uint32_t tick,
     uint32_t ticksPerMicrosecond) {
-    // An unsigned difference is correct across the timer's wrap.
+    // Unsigned subtraction gives the right result when the timer wraps.
     self->elapsedTicks += (uint32_t) (tick - self->lastTick);
     self->lastTick = tick;
 
@@ -450,13 +449,12 @@ static void test_tickClock_read_continuesAcrossTimerWrap(void) {
     TEST_ASSERT_EQUAL_UINT32(0, tickClock_read(&clock, tick,
         ticksPerMicrosecond));
 
-    // This reading follows the timer's first wrap.
+    // The timer has now wrapped once.
     tick += 10 * ticksPerMicrosecond;
     TEST_ASSERT_EQUAL_UINT32(10, tickClock_read(&clock, tick,
         ticksPerMicrosecond));
 
-    // Five more steps add more ticks than the timer has counted before it
-    // wraps around.
+    // Together, these five steps are longer than the timer's full range.
     for (size_t i = 0; i < 5; i++) {
         tick += step;
         tickClock_read(&clock, tick, ticksPerMicrosecond);
