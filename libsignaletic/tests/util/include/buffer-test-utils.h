@@ -14,6 +14,15 @@ void testAssertBufferIsSilent(struct sig_Allocator* allocator,
 void testAssertBufferNotSilent(struct sig_Allocator* allocator,
     float* buffer, size_t len);
 
+/**
+ * @brief Fills a buffer with pseudo-random samples between -1.0 and 1.0.
+ *
+ * @param buffer the buffer to fill
+ * @param length the number of samples to write
+ * @param seed the seed of the pseudo-random sequence
+ */
+void fillWithNoise(float* buffer, size_t length, uint32_t seed);
+
 float toDecibels(float sample, float refLevel);
 
 /**

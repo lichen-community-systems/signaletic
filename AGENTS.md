@@ -11,7 +11,7 @@ New code should match the style of the existing library. Where existing code doe
 - Put a single space between a type and its variable name.
 - Do not align declarations, `=` signs, or comments across lines.
 - Prefix every public function, struct, enum, and variable with `sig_`.
-- Declare structs as `struct foo {}`. Use `typedef` only when it is necessary.
+- Declare structs as `struct foo {}`. Use `typedef` only to name a function pointer type, such as `sig_dsp_generateFn`, or when it is otherwise necessary.
 - Do not encode units in identifier names. Name a variable `timeout`, not `timeoutMs`, and state the unit in its doc comment.
 
 ### Types and memory
@@ -65,6 +65,7 @@ In `_generate` functions and other functions that process a block of samples, co
 - Document every struct and struct member with a Doxygen comment that opens with an `@brief` tag. The `@brief` sentence summarises what the struct or member represents. Constraints, units, and notes follow it.
 - Start the text of a Doxygen comment on the line after `/**`, and leave a blank line after the `@brief` sentence.
 - Put a struct member's comment on the line above the member. Do not use trailing `/**<` comments.
+- Document a `struct sig_Status*` parameter as `@param status the result.`, followed by one sentence for each error that the function can report, such as `SIG_ERROR_OUT_OF_MEMORY if an allocation fails.` If an error comes from another function, name that function.
 - Describe what a struct or function does in its doc comment in the header. Do not add section-header comments. A blank line is enough to separate functions. The one exception is the banner in `libsignaletic.h` that marks where the inline function definitions begin.
 - Write all other comments with `//`. Use `/* ... */` only for a comment inside an expression, such as `(1u << 24) /* FZ */`.
 

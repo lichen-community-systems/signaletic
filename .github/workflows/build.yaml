@@ -53,6 +53,8 @@ jobs:
                       meson
                       ninja
             - uses: mymindstorm/setup-emsdk@v11
+              with:
+                  version: 7.0.5
             - name: Web Assembly build
               run: |
                   ./cross-build-wasm.sh

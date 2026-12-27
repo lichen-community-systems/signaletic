@@ -45,6 +45,15 @@ void testAssertBufferIsSilent(struct sig_Allocator* allocator,
     testAssertBufferContainsValueOnly(allocator, 0.0f, buffer, len);
 }
 
+void fillWithNoise(float* buffer, size_t length, uint32_t seed) {
+    struct sig_Random random;
+    sig_Random_init(&random, seed);
+
+    for (size_t i = 0; i < length; i++) {
+        buffer[i] = 2.0f * sig_Random_nextFloat(&random) - 1.0f;
+    }
+}
+
 float toDecibels(float sample, float refLevel) {
     return 20.0f * log10f(fabsf(sample) / refLevel + DB_EPSILON);
 }

@@ -1,8 +1,7 @@
-FROM jarnoharno/emsdk:latest
+FROM emscripten/emsdk:7.0.5
 
-RUN apt update && apt install -y python3 python3-pip \
-python3-setuptools python3-wheel
-RUN pip3 install meson
+# Ubuntu 24.04 marks its Python installation as externally managed.
+RUN pip3 install --break-system-packages meson ninja
 
 WORKDIR /gcc-arm
 ARG TARGETARCH
